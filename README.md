@@ -34,6 +34,14 @@ each other):
   + activity detection (rule engine) + production events/database + dashboard** - see its README
   for what's built and what's deliberately left for later (a real garment-trained model, a
   dedicated frontend).
+- [`kitchen_ppe/`](kitchen_ppe/README.md) - *Kitchen PPE* (hairnet everywhere in the kitchen, gloves
+  at food-prep tables, with evidence snapshots and review). Port 8300. **P0, P1 and P2 done: camera,
+  person tracking, PPE zones, pose-based head/hand checks, confirmed violations with snapshots,
+  dashboard, and a baseline detector** trained on the public dataset after cleaning it of
+  train/test leaks. **P3 started:** tooling to record, auto-label, review and fine-tune on a
+  site's own camera; fine-tuned on a test kitchen, it catches 98% of missing hairnets and 78.5%
+  of bare hands on held-back photos with no false alarms. Plan and model research:
+  [`docs/KITCHEN_PPE_PLAN.md`](docs/KITCHEN_PPE_PLAN.md).
 
 ```bash
 python -m phase5_dashboard      # everything, at http://127.0.0.1:8000

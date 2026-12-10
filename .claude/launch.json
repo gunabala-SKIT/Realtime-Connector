@@ -18,6 +18,18 @@
       "runtimeExecutable": ".venv\\Scripts\\python.exe",
       "runtimeArgs": ["-m", "garment_cv"],
       "port": 8200
+    },
+    {
+      "name": "kitchen-ppe",
+      "runtimeExecutable": ".venv\\Scripts\\python.exe",
+      "runtimeArgs": ["-m", "kitchen_ppe"],
+      "port": 8300
+    },
+    {
+      "name": "kitchen-ppe-review",
+      "runtimeExecutable": ".venv\\Scripts\\python.exe",
+      "runtimeArgs": ["-m", "kitchen_ppe.training.review", "--session", "2026-12-09"],
+      "port": 8310
     }
   ]
 }

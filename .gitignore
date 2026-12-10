@@ -85,3 +85,16 @@ garment_cv/models/*
 # Marketing videos: scripts are tracked, rendered videos/stock footage are not (see garment_cv/marketing/README.md).
 # The company logo the video scripts load is small and needed, so it is tracked.
 !garment_cv/marketing/explainer_video/srikesh_logo.png
+
+# Kitchen PPE - local config/data (camera credentials, drawn zones, database, evidence snapshots,
+# datasets and trained weights - see kitchen_ppe/README.md)
+kitchen_ppe/configs/.env
+kitchen_ppe/configs/zones.json
+kitchen_ppe/configs/zones.tmp
+kitchen_ppe/configs/kitchen_ppe.db
+kitchen_ppe/media/
+kitchen_ppe/logs/
+kitchen_ppe/tests/_*.mp4
+kitchen_ppe/training/datasets/
+kitchen_ppe/training/site/
+kitchen_ppe/models/*
