@@ -38,6 +38,28 @@ def _get_opt_int(name: str) -> int | None:
         return None
 
 
+MAX_CAMERAS = 4
+# Keys that identify one camera: a further camera never inherits these from camera 1.
+_OWN_KEYS = {"KPPE_CAMERA_ID", "KPPE_CAMERA_NAME", "KPPE_CAMERA_SOURCE", "KPPE_CAMERA_USER", "KPPE_CAMERA_PASSWORD"}
+
+
+def _camera_number(prefix: str) -> int:
+    m = re.fullmatch(r"CAM(\d+)_", prefix)
+    return int(m.group(1)) if m else 1
+
+
+def load_cameras() -> list["CameraConfig"]:
+    """Camera 1 from ``KPPE_*``, plus each ``CAM2_``..``CAM4_`` camera whose
+    ``CAMn_KPPE_CAMERA_SOURCE`` is set. Raises ValueError if two cameras share an id."""
+    ensure_env_loaded()
+    cams = [CameraConfig.load()]
+    cams += [CameraConfig.load(f"CAM{n}_") for n in range(2, MAX_CAMERAS + 1) if _get(f"CAM{n}_KPPE_CAMERA_SOURCE")]
+    ids = [c.camera_id for c in cams]
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"two cameras share an id ({', '.join(ids)}); give each its own CAMn_KPPE_CAMERA_ID")
+    return cams
+
+
 @dataclass
 class CameraConfig:
     camera_id: str
@@ -58,34 +80,48 @@ class CameraConfig:
 
     @classmethod
     def load(cls, prefix: str = "") -> "CameraConfig":
-        """Load one camera. Pass e.g. ``prefix="CAM2_"`` to load a second camera from
-        ``CAM2_KPPE_CAMERA_SOURCE`` etc. without disturbing the first (multi-camera is
-        planned, not built yet - this parameter just keeps that door open)."""
+        """Load one camera. Camera 1 reads ``KPPE_*``; pass e.g. ``prefix="CAM2_"`` to load a
+        second camera from ``CAM2_KPPE_CAMERA_SOURCE`` etc. (see `load_cameras`).
+
+        A further camera has its own identity (id, name, source, user, password: never taken from
+        camera 1) but inherits camera 1's connection settings (transport, timeouts, stream size...)
+        unless it sets its own ``CAMn_`` value."""
         ensure_env_loaded()
+        n = _camera_number(prefix)
 
         def g(name: str, default: str | None = None) -> str | None:
+            if prefix and name not in _OWN_KEYS:
+                default = _get(name, default)
             return _get(f"{prefix}{name}", default)
 
         def gi(name: str, default: int) -> int:
+            if prefix:
+                default = _get_int(name, default)
             return _get_int(f"{prefix}{name}", default)
 
         transport = (g("KPPE_RTSP_TRANSPORT", "tcp") or "tcp").lower()
         if transport not in ("tcp", "udp"):
             transport = "tcp"
+        reconnect_wait = _get_float("KPPE_RECONNECT_WAIT_SECONDS", 3.0)
+        buffer = _get_opt_int("KPPE_CAPTURE_BUFFER")
+        if prefix:
+            reconnect_wait = _get_float(f"{prefix}KPPE_RECONNECT_WAIT_SECONDS", reconnect_wait)
+            own_buffer = _get_opt_int(f"{prefix}KPPE_CAPTURE_BUFFER")
+            buffer = own_buffer if own_buffer is not None else buffer
 
         return cls(
-            camera_id=g("KPPE_CAMERA_ID", "camera-1") or "camera-1",
-            camera_name=g("KPPE_CAMERA_NAME", "Camera 1") or "Camera 1",
+            camera_id=g("KPPE_CAMERA_ID", f"camera-{n}") or f"camera-{n}",
+            camera_name=g("KPPE_CAMERA_NAME", f"Camera {n}") or f"Camera {n}",
             source=g("KPPE_CAMERA_SOURCE", "") or "",
             camera_user=g("KPPE_CAMERA_USER", "") or "",
             camera_password=g("KPPE_CAMERA_PASSWORD", "") or "",
             rtsp_transport=transport,
             open_timeout_ms=gi("KPPE_OPEN_TIMEOUT_MS", 8000),
             read_retry_limit=gi("KPPE_READ_RETRY_LIMIT", 5),
-            reconnect_wait_seconds=_get_float(f"{prefix}KPPE_RECONNECT_WAIT_SECONDS", 3.0),
+            reconnect_wait_seconds=reconnect_wait,
             reconnect_max_attempts=gi("KPPE_RECONNECT_MAX_ATTEMPTS", 0),
             startup_max_attempts=max(1, gi("KPPE_STARTUP_MAX_ATTEMPTS", 3)),
-            capture_buffer=_get_opt_int(f"{prefix}KPPE_CAPTURE_BUFFER"),
+            capture_buffer=buffer,
             ffmpeg_loglevel=g("KPPE_FFMPEG_LOGLEVEL"),
             stream_max_width=gi("KPPE_STREAM_MAX_WIDTH", 960),
             jpeg_quality=max(10, min(100, gi("KPPE_JPEG_QUALITY", 80))),

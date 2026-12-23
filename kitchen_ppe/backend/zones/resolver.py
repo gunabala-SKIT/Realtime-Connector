@@ -11,6 +11,9 @@ Two different membership tests, because the two requirements are about different
   standing right beside one.
 
 Every matching zone counts (not just the first), and the requirement is the union.
+
+Wash-basin (`sink`) zones are not part of a placement: nobody "needs" anything there. `sinks()`
+hands them to the hand-wash timer instead.
 """
 from __future__ import annotations
 
@@ -55,6 +58,8 @@ class ZoneResolver:
         names: list[str] = []
         zone_for: dict[str, str] = {}
         for z in self.store.list_zones(camera_id):
+            if z.kind != "ppe":
+                continue
             hit = False
             if "hairnet" in z.requires or not z.requires:  # entered by the feet
                 if _feet_in(z, box, frame_w, frame_h):
@@ -68,5 +73,28 @@ class ZoneResolver:
                 names.append(z.name)
         return Placement(zones=tuple(names), requires=tuple(i for i in PPE_ITEMS if i in zone_for), zone_for=zone_for)
 
+    def sinks(self, camera_id: str) -> list[list[list[float]]]:
+        """The points (0-1 fractions) of every wash-basin zone on this camera."""
+        return [z.points for z in self.store.list_zones(camera_id) if z.kind == "sink"]
+
+    def entry_lines(self, camera_id: str) -> list[tuple[str, list[list[float]]]]:
+        """(name, [first, second]) of every entry line on this camera; the way in is to the right
+        of first -> second."""
+        return [(z.name, z.points) for z in self.store.list_zones(camera_id) if z.kind == "entry"]
+
+    def ways(self, camera_id: str, kind: str) -> list[list[list[float]]]:
+        """The points (0-1 fractions) of every `way_out` or `way_in` zone on this camera (plan H2)."""
+        return [z.points for z in self.store.list_zones(camera_id) if z.kind == kind]
+
     def zones_for_drawing(self, camera_id: str) -> list[tuple[str, list[list[float]], list[str]]]:
-        return [(z.name, z.points, list(z.requires)) for z in self.store.list_zones(camera_id)]
+        """(name, points, label words): the required items, or ["wash basin"] for a sink zone
+        (left out when its name already says basin or sink)."""
+        def words(z: Zone) -> list[str]:
+            if z.kind == "entry":
+                return [] if any(k in z.name.lower() for k in ("entr", "door")) else ["entry line"]
+            if z.kind in ("way_out", "way_in"):
+                return [] if "way" in z.name.lower() else ["way out" if z.kind == "way_out" else "way in"]
+            if z.kind != "sink":
+                return list(z.requires)
+            return [] if any(k in z.name.lower() for k in ("basin", "sink")) else ["wash basin"]
+        return [(z.name, z.points, words(z)) for z in self.store.list_zones(camera_id)]

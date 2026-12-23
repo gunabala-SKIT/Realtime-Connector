@@ -1,10 +1,14 @@
 """Runs a `CameraStream` on its own background thread and keeps the latest frame ready to serve.
 
 Copied from garment_cv. This is the seam the rest of the product is built around: `frame_hooks` is a plain list
-of callables invoked on every successfully read frame. Person tracking attaches a
-hook here to run YOLO on each frame; nothing in this file has to change when that happens.
-Each hook receives `(camera_id, frame, ts)` and must not block for long - it runs on this same
-capture thread, so a slow hook would delay the next frame read.
+of callables given the newest frame. Person tracking attaches a hook here to run YOLO; nothing in this
+file has to change when that happens. Each hook receives `(camera_id, frame, ts)`.
+
+Three threads per camera (plan §2.1i): the capture thread only reads frames and keeps the newest; the
+live-view thread encodes the newest one at up to 15 fps; the hooks thread runs the hooks on the
+newest one, in order, skipping frames that came while the last call ran. Before, the hooks and the
+encoding ran on the capture thread, so a 1080p 30 fps phone stream fell behind while detection
+ran, the delay grew and the stream timed out about once a minute (2026-12-15).
 """
 from __future__ import annotations
 
@@ -35,6 +39,9 @@ class CameraRunner:
         self._latest_ts = 0.0
         self._latest_jpeg: bytes | None = None
         self._jpeg_at = 0.0
+        self._seq = 0                                      # frames read so far
+        self._new_frame = threading.Condition(self._frame_lock)
+        self._workers: list[threading.Thread] = []
         self.started_ok = False
 
     # -------------------------------------------------------------------- control
@@ -45,14 +52,22 @@ class CameraRunner:
         self.started_ok = self.stream.open()
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, name=f"camera-{self.cfg.camera_id}", daemon=True)
+        self._workers = [threading.Thread(target=fn, name=f"camera-{self.cfg.camera_id}-{n}", daemon=True)
+                         for n, fn in (("live", self._encode_loop), ("hooks", self._hooks_loop))]
         self._thread.start()
+        for w in self._workers:
+            w.start()
         return self.started_ok
 
     def stop(self) -> None:
         self._stop.set()
+        with self._new_frame:
+            self._new_frame.notify_all()
         self.stream.stop()
         if self._thread is not None:
             self._thread.join(timeout=5.0)
+        for w in self._workers:
+            w.join(timeout=5.0)
         self.stream.release()
 
     # ---------------------------------------------------------------------- loop
@@ -77,13 +92,36 @@ class CameraRunner:
                 continue
 
             ts = time.time()
-            with self._frame_lock:
+            with self._new_frame:
                 self._latest_frame = frame
                 self._latest_ts = ts
-                if ts - self._jpeg_at >= 1.0 / 15:  # re-encode at up to 15 fps regardless of source fps
-                    self._latest_jpeg = self._encode(frame)
-                    self._jpeg_at = ts
+                self._seq += 1
+                self._new_frame.notify_all()
 
+    def _next_frame(self, seen: int):
+        """Wait for a frame newer than number `seen`: `(seq, frame, ts)`, or None when stopping."""
+        with self._new_frame:
+            while self._seq == seen and not self._stop.is_set():
+                self._new_frame.wait(0.5)
+            if self._stop.is_set():
+                return None
+            return self._seq, self._latest_frame, self._latest_ts
+
+    def _encode_loop(self) -> None:
+        """The live view: the newest frame as a JPEG, at up to 15 fps whatever the source's rate."""
+        seen = 0
+        while (got := self._next_frame(seen)) is not None:
+            seen, frame, ts = got
+            jpg = self._encode(frame)
+            with self._frame_lock:
+                self._latest_jpeg, self._jpeg_at = jpg, ts
+            self._stop.wait(max(0.0, 1.0 / 15 - (time.time() - ts)))
+
+    def _hooks_loop(self) -> None:
+        """Detection and the rest, on the newest frame; frames that came meanwhile are skipped."""
+        seen = 0
+        while (got := self._next_frame(seen)) is not None:
+            seen, frame, ts = got
             for hook in self.frame_hooks:
                 try:
                     hook(self.cfg.camera_id, frame, ts)

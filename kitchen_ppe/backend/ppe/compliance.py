@@ -233,6 +233,25 @@ class ViolationTracker:
             st.last_logged[item] = now
         return confirmed
 
+    def absorb(self, old_key: int, new_key: int) -> None:
+        """`old_key` turned out to be the person counted under `new_key` (renumbered, or back):
+        add its failed checks to theirs, so the count goes on across numbers and visits."""
+        if old_key == new_key or old_key not in self._tracks:
+            return
+        o = self._tracks.pop(old_key)
+        st = self._tracks.setdefault(new_key, _TrackState())
+        st.last_seen = max(st.last_seen, o.last_seen)
+        for item, n in o.streak.items():
+            st.streak[item] = st.streak.get(item, 0) + n
+        for item, t in o.last_logged.items():
+            st.last_logged[item] = max(st.last_logged.get(item, float("-inf")), t)
+
+    def reset_streak(self, track_id: int, item: str) -> None:
+        """Start this item's failing count again (e.g. gloves while the person washes their hands)."""
+        st = self._tracks.get(track_id)
+        if st is not None:
+            st.streak[item] = 0
+
     def streak(self, track_id: int, item: str) -> int:
         st = self._tracks.get(track_id)
         return st.streak.get(item, 0) if st else 0

@@ -1,0 +1,10 @@
+{
+  "description": "Centralize AI-powered PPE and handwashing monitoring with kitchen health inspections, compliance records, and actionable safety checks for kitchen teams.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

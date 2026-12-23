@@ -70,13 +70,6 @@ class Api(unittest.TestCase):
         cls.client.__exit__(None, None, None)
         cls.db.close()
 
-    def test_pages_render(self):
-        for url, text in (("/", "Hairnet and glove checks"), ("/dashboard", "People in view"), ("/zones", "Required in this zone")):
-            r = self.client.get(url)
-            self.assertEqual(r.status_code, 200, url)
-            self.assertIn(text, r.text, url)
-            self.assertIn("Test Kitchen", r.text)
-
     def test_camera_frame(self):
         self.assertTrue(wait_until(lambda: self.client.get("/api/status").json()["frames_received"] > 0))
         r = self.client.get("/live/frame.jpg")
@@ -92,7 +85,6 @@ class Api(unittest.TestCase):
         st = self.client.get("/api/ppe/status").json()
         self.assertFalse(st["enabled"])
         self.assertIn("person tracking is off", st["disabled_reason"])
-        self.assertIn("person tracking is off", self.client.get("/").text)
 
     def test_zone_crud(self):
         r = self.client.post("/api/zones", json={"camera_id": "c1", "name": "Prep A", "points": SQUARE, "requires": ["gloves", "hairnet"]})

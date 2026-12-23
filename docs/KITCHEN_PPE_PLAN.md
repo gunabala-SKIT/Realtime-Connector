@@ -205,7 +205,7 @@ monthly. This is the cheapest source of exactly the data the model gets wrong.
 | **P2** | Pose model for head/hand regions, adapted compliance engine (wrist-in-prep-zone rule, per-hand judgement, unknown states), violations + snapshots + Safety page + toast, test video like Phase 14's `make_test_video.py`, unit tests on synthetic boxes | P0, P1 | 1–1.5 weeks |
 | **P3** | Site data: capture, staged sessions, pre-label, review, fine-tune Stage A, train Stage B crop classifiers, re-evaluate on held-out site days | access to a real kitchen | 2–4 weeks (labelling-bound) |
 | **P4** | Pilot at one kitchen for 2 weeks: false-alarm rate per shift, latency, GPU load per camera; tune `CONFIRM_CHECKS` and thresholds | P2, P3 | 2 weeks |
-| Later | Masks, aprons, beard nets; hand-wash compliance (time at the sink zone); "glove change after touching phone/face/raw meat"; HACCP shift reports; Odoo bridge like garment_cv | — | — |
+| Later | Masks, aprons, beard nets; hand-wash compliance across two cameras ([plan](HANDWASH_TRACKING_PLAN.md)); "glove change after touching phone/face/raw meat"; HACCP shift reports; Odoo bridge like garment_cv | — | — |
 
 P0 and P1 can run in parallel.
 

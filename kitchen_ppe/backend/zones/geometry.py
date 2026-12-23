@@ -24,6 +24,70 @@ def point_in_polygon(x: float, y: float, polygon: list[Point]) -> bool:
     return inside
 
 
+WAY_NEAR = 0.05    # feet this close to a way zone (fraction of the frame) count as at it
+THIN = 0.02        # a zone whose area / perimeter is under this (about 4 % wide) was drawn as a line
+
+
+def _outline(polygon: list[Point]) -> list[tuple[Point, Point]]:
+    pts = [(float(x), float(y)) for x, y in polygon]
+    if len(pts) < 2:
+        return []
+    return list(zip(pts, pts[1:] + pts[:1])) if len(pts) > 2 else [(pts[0], pts[1])]
+
+
+def _point_segment(px: float, py: float, a: Point, b: Point) -> float:
+    (ax, ay), (bx, by) = a, b
+    dx, dy = bx - ax, by - ay
+    t = ((px - ax) * dx + (py - ay) * dy) / ((dx * dx + dy * dy) or 1e-12)
+    t = max(0.0, min(1.0, t))
+    return ((px - ax - t * dx) ** 2 + (py - ay - t * dy) ** 2) ** 0.5
+
+
+def _segment_hits_box(a: Point, b: Point, box: tuple[float, float, float, float]) -> bool:
+    """Liang-Barsky: does the segment a-b pass through the box (x1, y1, x2, y2)?"""
+    (ax, ay), (bx, by) = a, b
+    x1, y1, x2, y2 = box
+    t0, t1 = 0.0, 1.0
+    for p, q in ((ax - bx, ax - x1), (bx - ax, x2 - ax), (ay - by, ay - y1), (by - ay, y2 - ay)):
+        if p == 0:
+            if q < 0:
+                return False
+            continue
+        t = q / p
+        if p < 0:
+            t0 = max(t0, t)
+        else:
+            t1 = min(t1, t)
+        if t0 > t1:
+            return False
+    return True
+
+
+def is_thin(polygon: list[Point]) -> bool:
+    """Drawn as a line (two points, or a sliver of a few clicks along one edge) rather than an area."""
+    sides = _outline(polygon)
+    if len(polygon) < 3:
+        return True
+    area = abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in sides)) / 2
+    perimeter = sum(((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5 for (x1, y1), (x2, y2) in sides)
+    return area < THIN * perimeter
+
+
+def at_way(polygon: list[Point], feet: Point, box: tuple[float, float, float, float] | None = None,
+           near: float = WAY_NEAR) -> bool:
+    """Is a person at a way in / way out zone (all 0-1 fractions)? Their feet inside it or within
+    `near` of it - feet cut off by the frame edge sit just outside a zone drawn along that edge - or,
+    for a zone drawn as a line, their box crossing the line (people walk through a line; their feet
+    rarely land on it)."""
+    fx, fy = feet
+    if len(polygon) >= 3 and point_in_polygon(fx, fy, polygon):
+        return True
+    sides = _outline(polygon)
+    if any(_point_segment(fx, fy, a, b) <= near for a, b in sides):
+        return True
+    return box is not None and is_thin(polygon) and any(_segment_hits_box(a, b, box) for a, b in sides)
+
+
 def ground_point(box: tuple[float, float, float, float], frame_w: int, frame_h: int) -> Point:
     """Where an object "stands", as a fraction (0-1) of the frame: the bottom-centre of its box.
 

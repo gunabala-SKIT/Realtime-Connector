@@ -1,4 +1,5 @@
 """PPE violations: who (track), where (camera, zone), what was missing, and the review state.
+The "missing item" is a PPE item, or `hand_wash`: came in over an entry line and didn't wash in time.
 
 Review states: `open` (new) -> `ack` (someone is dealing with it) -> `closed`. `false_alarm` is
 its own state on purpose: it is the training signal of plan §5 step 3 - every snapshot a reviewer
@@ -15,6 +16,7 @@ from ..database.db import Database
 from ..zones.store import PPE_ITEMS
 
 STATUSES = ("open", "ack", "closed", "false_alarm")
+ITEMS = PPE_ITEMS + ("hand_wash",)   # what a violation can be for
 
 
 class ViolationError(ValueError):
@@ -57,9 +59,9 @@ class ViolationStore:
 
     def record(self, *, camera_id: str, track_id: int | None, zone: str | None, items,
                snapshot_jpeg: bytes | None = None, now: float | None = None) -> Violation:
-        missing = [i for i in PPE_ITEMS if i in set(items)]
+        missing = [i for i in ITEMS if i in set(items)]
         if not missing:
-            raise ViolationError(f"a violation needs at least one missing item from {', '.join(PPE_ITEMS)}")
+            raise ViolationError(f"a violation needs at least one missing item from {', '.join(ITEMS)}")
         ts = now if now is not None else time.time()
         snap = None
         if snapshot_jpeg:
@@ -87,8 +89,8 @@ class ViolationStore:
         if since_ts is not None:
             where.append("created_at >= ?"); params.append(since_ts)
         if item is not None:
-            if item not in PPE_ITEMS:
-                raise ViolationError(f"item must be one of {', '.join(PPE_ITEMS)}")
+            if item not in ITEMS:
+                raise ViolationError(f"item must be one of {', '.join(ITEMS)}")
             where.append("(',' || items || ',') LIKE ?"); params.append(f"%,{item},%")
         sql = "SELECT * FROM violations" + (" WHERE " + " AND ".join(where) if where else "")
         sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
@@ -116,7 +118,7 @@ class ViolationStore:
         rows = self.db.query("SELECT items, status FROM violations" + (" WHERE created_at >= ?" if since_ts is not None else ""),
                              (since_ts,) if since_ts is not None else ())
         by_status = {s: 0 for s in STATUSES}
-        by_item = {i: 0 for i in PPE_ITEMS}
+        by_item = {i: 0 for i in ITEMS}
         for r in rows:
             by_status[r["status"]] = by_status.get(r["status"], 0) + 1
             for i in r["items"].split(","):

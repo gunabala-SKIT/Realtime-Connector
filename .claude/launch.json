@@ -30,6 +30,18 @@
       "runtimeExecutable": ".venv\\Scripts\\python.exe",
       "runtimeArgs": ["-m", "kitchen_ppe.training.review", "--session", "2026-12-09"],
       "port": 8310
+    },
+    {
+      "name": "sightline",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["--no-deprecation", "code/node_modules/next/dist/bin/next", "dev", "code", "--port", "3000"],
+      "port": 3000
+    },
+    {
+      "name": "new-ui",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["New_UI/node_modules/vite/bin/vite.js", "New_UI", "--host", "127.0.0.1", "--port", "8443"],
+      "port": 8443
     }
   ]
 }

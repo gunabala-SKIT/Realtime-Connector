@@ -7,6 +7,7 @@ Copied from garment_cv.
 from __future__ import annotations
 
 import os
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Optional
@@ -16,6 +17,7 @@ import cv2
 from .config import CameraConfig
 
 _TIMEOUT_PROPS = [p for p in ("CAP_PROP_OPEN_TIMEOUT_MSEC", "CAP_PROP_READ_TIMEOUT_MSEC") if hasattr(cv2, p)]
+_OPEN_LOCK = threading.Lock()
 
 
 @dataclass
@@ -70,12 +72,6 @@ class CameraStream:
 
     # ---------------------------------------------------------------- lifecycle
     def connect(self) -> bool:
-        if self.cfg.is_network_url:
-            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = self.cfg.ffmpeg_capture_options()
-            level = self.cfg.opencv_ffmpeg_loglevel()
-            if level is not None:
-                os.environ["OPENCV_FFMPEG_LOGLEVEL"] = level
-
         self.metrics.connection_attempts += 1
         source = self.cfg.opencv_source()
         self.log.info("Connecting to camera source: %s", self.cfg.safe_source)
@@ -84,7 +80,15 @@ class CameraStream:
             params = []
             for prop_name in _TIMEOUT_PROPS:  # applied before open, unlike a post-hoc .set()
                 params += [getattr(cv2, prop_name), self.cfg.open_timeout_ms]
-            cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG, params)
+            # FFmpeg reads its options from process-wide environment variables when the capture
+            # opens. With several cameras connecting on their own threads, set them and open under
+            # one lock so each camera opens with its own options.
+            with _OPEN_LOCK:
+                os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = self.cfg.ffmpeg_capture_options()
+                level = self.cfg.opencv_ffmpeg_loglevel()
+                if level is not None:
+                    os.environ["OPENCV_FFMPEG_LOGLEVEL"] = level
+                cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG, params)
         else:
             cap = cv2.VideoCapture(source)
         if self.cfg.capture_buffer is not None:

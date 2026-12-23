@@ -3,8 +3,8 @@ garment_cv and phase5_dashboard (a shared sqlite3 connection used from several t
 lock caused intermittent corrupt reads under real load). Every public method holds the lock for
 its whole duration, commit included.
 
-One table for now: `violations`. Nothing writes to it until the compliance engine exists (plan
-phase P2); the store, API and dashboard page are built now so P2 only has to call `record()`.
+`violations` is what the cameras caught, `health_records` the checks staff fill in by hand
+(records/store.py), `settings` the values changed from the UI (ppe/tuning.py).
 """
 from __future__ import annotations
 
@@ -26,6 +26,23 @@ CREATE TABLE IF NOT EXISTS violations (
 );
 CREATE INDEX IF NOT EXISTS idx_violations_created ON violations(created_at);
 CREATE INDEX IF NOT EXISTS idx_violations_status ON violations(status);
+CREATE TABLE IF NOT EXISTS health_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    module TEXT NOT NULL,         -- hygiene | receiving | ... | docs
+    name TEXT NOT NULL,
+    status TEXT NOT NULL,         -- pending | compliant | attention | verified
+    answers TEXT NOT NULL,        -- JSON: form label -> answer
+    follow_up TEXT,               -- JSON: corrective action and its rechecks, or NULL
+    file_name TEXT,               -- the attached file's own name, or NULL
+    file_stored TEXT,             -- its name in the records folder
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_health_records_status ON health_records(status, created_at);
+CREATE TABLE IF NOT EXISTS settings (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL           -- JSON
+);
 """
 
 

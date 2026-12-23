@@ -60,7 +60,7 @@ class Violations(unittest.TestCase):
         s = self.store.summary(since_ts=start_of_today())
         self.assertEqual(s["total"], 2)
         self.assertEqual(s["by_status"], {"open": 1, "ack": 0, "closed": 1, "false_alarm": 0})
-        self.assertEqual(s["by_item"], {"hairnet": 2, "gloves": 1})
+        self.assertEqual(s["by_item"], {"hairnet": 2, "gloves": 1, "hand_wash": 0})
         self.assertEqual(self.store.summary()["total"], 3)
 
 

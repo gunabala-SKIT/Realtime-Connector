@@ -45,19 +45,41 @@ the repo's existing venv and pinned packages and needs nothing new. Models:
 
 Model files are never fetched automatically: a missing file is reported, not downloaded.
 
-1. **Zones** page: click the corners of an area, name it, and tick what's required there.
+1. **Kitchen Zones** page: click the corners of an area, name it, and tick what's required there.
    - **Hairnet**: draw it on the **floor** (usually the whole kitchen). A person is inside when
      their feet are.
    - **Gloves**: draw it on the **prep-table top**. A person is inside when a **wrist** (from the
      pose model) is over it. Without pose, the 35–75% height band of their box stands in.
    - Zones may overlap. A person's requirement is the union of every zone they're in.
-2. **Dashboard → Live**: people, track ids and zones on the camera. Box colour: red = failing a
+2. **Live Kitchen Monitoring**: people, track ids and zones on the camera. Box colour: red = failing a
    check, green = all required PPE seen, amber = can't tell yet, grey = nothing required. The side
    list shows each item: *on*, *no hairnet 2/3* (counting towards confirmation), or *can't tell*.
    A toast appears when a violation is logged.
-3. **Dashboard → Violations**: today's counts, a status filter, the evidence snapshot, and review
+3. **Violations & Evidence**: today's counts, a status filter, the evidence snapshot, and review
    buttons: **Acknowledge**, **Close**, **False alarm**. False alarms keep their own status because
    they're the hard negatives for retraining (plan §5, step 3).
+
+### The web UI (`New_UI/`)
+
+A React front end that the backend serves at http://127.0.0.1:8300. Build it once on a new machine,
+and again after changing it (needs Node.js):
+
+```
+cd New_UI
+npx pnpm@10 install     # first time only
+npm run build
+```
+
+While changing the UI, `npm run dev` shows edits at once on http://localhost:8443, with the backend
+running as well. The built-in pages it replaced are kept on the branch `backup/old-kitchen-ui`.
+
+Every screen runs on this backend. Manual health checks (ten categories, with file attachments up to
+20 MB) are kept in the same database, files in `media/records` (`KPPE_RECORDS_DIR`); records can be
+edited but not deleted. A check with a failed answer, or a cooking temperature below the required
+one, can't be saved as compliant. The health score is compliant + verified checks out of all
+recorded ones. **System Configuration** changes four settings at once for every camera; once saved
+there, they win over `.env`. Cameras are still set in `.env`. There is no
+login, so it only answers on this computer.
 
 ## How a decision is made
 
@@ -113,8 +135,138 @@ them (e.g. gloves only) checks only those items; the others show *can't tell*.
 | `KPPE_MIN_PERSON_PX` | `80` | smaller people are not judged |
 | `KPPE_HAIRNET_ABSENCE_COUNTS` | `false` | a clearly visible head with no hairnet seen counts as missing |
 | `KPPE_PPE_DEVICE`, `KPPE_PPE_IMGSZ` | auto, `640` | |
+| `KPPE_WASH_MIN_S` | `10` | hand-wash timer: one wash this long ticks the person as washed |
+| `KPPE_WASH_GAP_S` | `4` | a break this short doesn't end a wash (checks are about 1 s apart) |
+| `KPPE_WASH_JOIN_S` | `8` | a longer break, up to this, pauses the wash instead of ending it: washing before and after adds up (the break itself isn't counted) |
+| `KPPE_WASH_HANDS` | `visible` | `visible`: every hand the camera sees is in the basin, at least one (a side view hides the far hand). `2`: both hands seen and inside. `1`: any one hand |
+| `KPPE_WASH_KEEP_S` | `3600` | how long a wash record is kept after the person was last seen |
+| `KPPE_WASH_HANDOVER_S` | `3` | carry-over: a new person number that appears where a number with wash time was lost this recently (and not at the left/right edge) takes over its wash time and tick. `0` turns it off |
+| `KPPE_ENTRY_WASH_S` | `60` | entry line: after coming in over it, a person must wash within this many seconds, or a `hand_wash` violation is logged. `0` = show "must wash" but never log |
+| `KPPE_WASH_VALID_S` | `3600` | a wash lasts this long: someone recognised coming back in within it is shown as already washed and isn't asked again. `0` = wash again on every entry over the line |
+| `KPPE_HANDOFF_WINDOW_S` | `30` | two or more cameras (plan H2): the longest walk from one camera's **way out** zone to another camera's **way in** zone. Someone first seen in a way in that soon after someone left a way out can be that person |
+| `KPPE_ENTRY_MODE` | `appear` | how coming in is detected once an entry line is drawn. `appear`: anyone new who isn't recognised as coming back came in when first seen (for a doorway hidden by a door, where people are first seen already inside); `line`: only crossing the line inwards. Going out is always the line |
+| `KPPE_REID` | `true` | recognise people who leave and come back (by their shirt colours) and keep their label and wash tick. `false` = every return is a new person |
+| `KPPE_WASH_BRIEF_S` | `2` | a person number seen for less than this, with no wash time, isn't listed in the People today card. `0` lists everyone |
 
 Camera, person-detection and storage settings are listed in `configs/.env.example`.
+
+**More cameras:** set `CAM2_KPPE_CAMERA_SOURCE` (and `CAM3_`, `CAM4_`) to add a camera. Each camera
+gets its own person tracking, hairnet/glove checks and zones; a picker at the top of every page
+switches between them, and the Violations tab lists all cameras. A camera's id, name, source, user
+and password are its own; every other `KPPE_*` camera setting is taken from camera 1 unless set
+with the `CAMn_` prefix. Checked on 2026-12-10 with the kitchen camera plus a test video as camera
+2: both tracked and checked at once, 14% GPU and 0.8 GB on the GTX 1660.
+
+**Hand-wash timer (plan [H1](../docs/HANDWASH_TRACKING_PLAN.md)):** on the Zones page, draw a zone
+over the basin and pick **Wash basin**. Each check (about once a second), the pose model's hand
+positions for every tracked person are tested against it. While every hand the camera can see is
+inside (at least one; `KPPE_WASH_HANDS`), that person's timer runs; a break of up to `KPPE_WASH_GAP_S` doesn't stop it. At `KPPE_WASH_MIN_S` the
+person is ticked as washed, with the time; a shorter wash is shown as "too short". The dashboard
+shows the state on each person and in a **People today** card, which also lists people who have
+left. It uses the PPE check's pose result, so it needs the PPE checks running, and adds no model.
+Gloves aren't checked while a person has a hand in the basin (hands are washed bare), and their
+gloves count starts again there, so after washing they get the full 3 checks to put gloves on.
+First site test (2026-12-10): with the camera beside the basin, the far hand was hidden most of
+the time, so the first rule (both hands) timed only 6.5 s of a wash and a "no gloves" alert was
+logged while washing. Both fixed the same day; the retest ticked a 13.5 s wash.
+**Tracking test (2026-12-11):** a 3-minute full-rate clip replayed through the tracker at 3, 5,
+10 and 13 updates a second, with low-confidence boxes, re-identification, longer memory and the
+bigger `yolo11s.pt`. With one person, every setting gave exactly one number per visit. All the
+extra numbers came from a second person half hidden in a doorway or behind someone, and no setting
+or model fixed that, so the tracker stays on `yolo11n.pt` at 3 updates a second. Instead the timer
+copes with it: a wash **carries over** when the tracker renumbers someone in the same spot within
+`KPPE_WASH_HANDOVER_S` (the card shows "was #9"), and numbers seen for less than
+`KPPE_WASH_BRIEF_S` with no wash time aren't listed.
+**Entry line (plan [H1b](../docs/HANDWASH_TRACKING_PLAN.md)):** on the Zones page, pick **Entry
+line** and click 2 points across the doorway, on the floor a little inside the door; the arrow shows
+the way in (**Flip direction** turns it). On every tracker update each person's feet are checked
+against it. Someone who crosses it inwards is shown as **Must wash hands** with a countdown, and a
+toast appears. A wash at the basin after that ticks them as washed, as before (a tick from before
+the entry doesn't count: every entry needs a new wash). Not washed within `KPPE_ENTRY_WASH_S`: a
+`hand_wash` violation is logged with the photo taken at the line, reviewed like the PPE ones and
+counted under **No hand wash**. Walking back out over the line first means no violation, stepping
+back in within 10 s is the same visit, and a person the tracker renumbers keeps their entry
+(carry-over, and a wash under a later number counts if they're out of view at the deadline). Needs
+a wash basin zone and the pose model on the same camera.
+**Screen-recording review (2026-12-12), plan §2.1d:** on camera 1 the door panel hides the doorway,
+so people were first seen already past the line and no entry was ever caught (only exits). Now,
+with `KPPE_ENTRY_MODE=appear` (the default), anyone new who isn't recognised as someone coming back
+counts as having come in when first seen, except in the first 15 s after the app starts; the line
+still catches exits. A wash broken by a reach for the tap now adds up (`KPPE_WASH_JOIN_S`); the
+PPE badges show what 2 of the last 3 checks agree on (the alert rule is unchanged), and
+"checking..." instead of "needed" before the first check. The **People today** card lists one row
+per person for the last 15 minutes (older ones folded away): hairnet and gloves as last seen,
+hand-wash state, came in / back / left times, their violations, and on a return their last too-short
+attempt. Everyone gets a label (P1, P2, ...) once they leave, even if never seen clearly.
+**Test recording (2026-12-14), plan §2.1e:** washing and two returns worked; two false hand-wash
+alerts and no hairnet alert. Now: someone the line sees going out is never counted as coming in by
+appearing; a person renumbered in the doorway (at the picture's edge) hands over a duty to wash,
+but never a wash tick; when several people who left match about equally, look alike and were never
+in the picture together, they're one person's earlier visits and are joined; failed PPE checks
+are counted per person across renumbering and returns (remembered for `KPPE_COOLDOWN_S`); and
+every re-ID decision is logged with its distances (`Re-ID #19 after 3 looks: ...`).
+**Afternoon test (2026-12-14), plan §2.1f:** every return was a new person. The log and a replay
+showed why: the same rust-red shirt is greyish-blue in the daylight at the door and red in the warm
+light at the basin (0.83-0.90 apart, as far as two people), and walk-throughs got 1-2 clean looks,
+short of the 3 needed. Now each look is kept with where it was taken and compared with the earlier
+person's looks from about the same place (door with door: 0.13-0.50 on that test), the hue scale
+wraps round red, and someone who leaves before being compared is compared then, with the looks
+they got.
+**15:25 test (2026-12-14), plan §2.1g:** 3 of 4 returns recognised. The miss tied between the
+person and an earlier short visit (0.38 against 0.44) and became a new person after only 3 looks.
+Now a tie means waiting for more looks (up to 20 s after appearing, or until they leave); a look
+taken where a candidate was never seen counts against that candidate, so the one seen and matching
+in more of the same places (like the basin) wins. No "must wash" is shown while undecided; the
+deadline still counts from when they appeared.
+**15:56 test (2026-12-14), plan §2.1h:** all four returns recognised. One false alert: the person
+was lost walking past the door panel on the way in and came back 2 s later half the picture away,
+so their "must wash" stayed behind. Now someone who must wash and hasn't gone out, lost for up to
+4 s, passes the duty to the next new number anywhere in the picture (only the duty, never a wash
+tick), and the deadline check also accepts a wash by a number that appeared just after.
+**Laggy camera 2 (2026-12-15), plan §2.1i:** each camera now has three threads: one only reads
+frames, one makes the live view from the newest frame, one runs detection and the checks on the
+newest frame. Before, detection ran on the reading thread, so a 1080p 30 fps phone stream fell
+behind, the delay grew and the stream timed out about once a minute.
+
+**Two cameras, one person (plan H2, 2026-12-15):** draw a **Way out to another camera** zone on the
+floor where people leave camera 1 towards camera 2, and a **Way in from another camera** zone where
+they come into camera 2's picture (and the other way round, if people walk back). Someone last seen
+in a way out is "on the way"; someone who first appears in a way in within
+`KPPE_HANDOFF_WINDOW_S` is matched by the walk time and their shirt. Matched, they keep their label
+(P-numbers are shared by all cameras) and their hand-wash tick, shown as "Came from Kitchen camera
+1" and "Hands washed 10:03 on Kitchen camera 1". If it isn't clear who it is (different clothes,
+or two look-alikes on the way), they wait for more looks for up to 8 s, then get a new label marked
+"Not sure who" - never a guess. A camera with a way zone but no basin lists its people too.
+`GET /api/handoff` shows who is on the way and the latest matches. The alert for an unwashed person
+in camera 2's clean area is the next step (H3).
+*Fixed from the first two-camera walk (12:28):* way zones drawn as a line (a few clicks along an
+edge) now count - feet within 5 % of the zone, or the person's box crossing a line - and someone who
+appears in a way in while nobody is on the way yet is held up to 8 s, since the other camera often
+still sees them for a few seconds (they may appear up to 8 s before the other camera lets go).
+*Fixed 15:56 (one camera):* a new person whose second-best match was just over the 0.6 limit
+(P3 0.59, P2 0.60) was taken for P3 - a tie, now treated as one (wait, then a new person); and
+someone is passed on by a way out only after 2 s gone, not each time the tracker drops them.
+*Fixed 21 Dec (3-4 people):* a match on camera 2 is taken back (with its borrowed tick) if the
+person turns up again on the camera they left; a lost person's record doesn't pass to a new number
+in a crowd when it's too close to call, and when it does pass, it's split off again if the new
+number's shirt clearly differs; "the only one on the way" must be within 0.7 (was 0.9); and log
+lines name the camera. Draw way out / way in zones as areas on the floor at the doors people use -
+a way out along a whole picture edge where people stand catches everyone who's briefly lost.
+**Coming back (plan [§2.1c](../docs/HANDWASH_TRACKING_PLAN.md)):** the tracker forgets someone
+who leaves the picture, so they come back under a new number. The app now keeps a colour signature
+of each person's shirt (from the area between the shoulders and hips that the pose model finds,
+taken only when the person is clearly visible and not overlapping anyone). When a new number has
+3 clean looks, it is compared with everyone who left in the last hour; a close match that is clearly
+better than any other is that person back. They keep their label (**P1**, **P2**, ...), and their
+wash tick if it is still valid (`KPPE_WASH_VALID_S`), so the dashboard shows "came back in: hands
+already washed" instead of asking them to wash again. Replayed on the 2026-12-11 clip, both people's
+returns were recognised (P2 back as P2, P1 back as P1). Limits: it tells people apart by clothes,
+so identical uniforms can't be told apart (two people alike who left: it refuses to choose; one
+person in the same uniform as someone who left can be taken for them); someone too close to the
+camera to show both shoulders isn't compared; and two people swapping places close together can
+still swap numbers.
+The two-camera alert (someone reaching camera 2 unwashed) is still to come (H3). Limits: track ids are per camera
+and can swap when people cross, and someone washing with their back to the camera hides their hands.
 
 ## Training (P1)
 
@@ -382,6 +534,7 @@ is clips from other days, other light and other staff, scored with `--holdout`.
 
 | Route | |
 |---|---|
+| `GET /api/wash` | hand-wash timer: `enabled` + `reason`, `min_s`, `gap_s`, `hands` (the rule), and `people`: per track `state` (`washed`, `washing`, `too_short`, `not_washed`), `seconds`, `washed_at`, `in_view`, `hands_seen`, `hands_in_sink`, `was` (earlier numbers carried over from), `entered_at`, `entry_line`, `exited_at`, `due_at`, `alerted`, `washed_by`, `person` (P1, P2, ... kept across visits), `returned_at`, `reid_done`, `visit_start`, `prev_washed_at`; states also `must_wash` and `no_wash`; also `handover_s`, `brief_s`, and `entry` (`enabled`, `reason`, `lines`, `wash_within_s`, `entries_seen`). Numbers seen only briefly with no wash time are left out |
 | `GET /api/ppe/status` | on/off and why, model classes, `detectable_items`, `pose` + `pose_note`, counters, and `live.people`: per person `requires`, `status` per item, `hands`, `streak`, head/hand boxes |
 | `GET /api/people` | tracked people: `track_id`, `box`, `zones`, `requires`, plus `frame` size |
 | `GET/POST /api/zones`, `PATCH/DELETE /api/zones/{id}` | zones; `requires` is a list of `hairnet`, `gloves` |
@@ -389,13 +542,18 @@ is clips from other days, other light and other staff, scored with `--holdout`.
 | `GET /api/violations/summary` | today's `total`, `by_status`, `by_item` |
 | `GET /api/violations/{id}/snapshot` | evidence JPEG |
 | `POST /api/violations/{id}` | `{"status": "open" \| "ack" \| "closed" \| "false_alarm"}` |
+| `GET /api/cameras` | every camera: `id`, `name`, `connected`, `tracking`, `ppe` |
 | `GET /api/status`, `/live.mjpg`, `/live/frame.jpg`, `/live/annotated.mjpg`, `POST /api/reconnect` | camera |
+
+Pages and every camera route (`/api/status`, the streams, `/api/people`, `/api/ppe/status`) take
+`?camera=<id>`; without it they use the first camera. An unknown id is a 404.
 
 ## Layout
 
 ```
 kitchen_ppe/backend/
   config.py, logger.py      process settings (KPPE_* env vars, configs/.env), credential-redacting logs
+  units.py                  CameraUnit: one camera's runner, person tracker and PPE monitor
   main.py                   wiring: camera -> person tracker -> PPE monitor -> violations -> API
   cameras/                  copied from garment_cv unchanged (connect, reconnect, file pacing, frame_hooks)
   detection/                PersonTracker - COCO YOLO11n `person` only, BoT-SORT, zone placement, `listeners`
@@ -404,6 +562,9 @@ kitchen_ppe/backend/
     regions.py              keypoints -> head box and hands; matching pose detections to tracked people
     compliance.py           per-person decisions + ViolationTracker (pure logic, no model)
     monitor.py              the check loop: models, decisions, confirmation, snapshots
+    wash.py                 hand-wash timer per tracked person (pure logic, no model)
+    entry.py                entry line: feet crossing a 2-point line, in or out (pure geometry)
+    appearance.py           shirt-colour signature, to recognise people who come back
     models.py               thin Ultralytics adapters (PPE detector, pose) - fakes stand in for them in tests
     config.py               the settings above
   database/, violations/    SQLite (one connection, one lock) and the violation review store
@@ -426,9 +587,59 @@ kitchen_ppe/training/
 python -m unittest discover -s kitchen_ppe/tests -t .
 ```
 
-99 tests:
+240 tests:
 - **P0:** zones, violation store, person tracker (including a real `yolo11n.pt` load), and the
   full API against a synthetic video.
+- **Several cameras:** `CAMn_` settings (own identity and credentials, inherited connection
+  settings, own values winning, duplicate ids refused), and the full API with two synthetic video
+  cameras: per-camera status, frames, people, PPE state, pages, picker and zones, unknown camera 404,
+  and no picker with one camera.
+- **Hand-wash timer:** ticked at 10 s, a short break kept, a long break starting again, "too short",
+  the three hand rules (a hidden far hand doesn't stop the default one, a hand elsewhere does),
+  gloves skipped at the basin with their count restarted, wash length, records per person and pruning;
+  carry-over to a new number (wash and tick kept; not from someone still in view, far away, too
+  long ago, at the picture's edge, or with no wash time) and brief numbers left off the list; wash-basin zones
+  (saved, kept out of PPE placements, bad kinds refused, old zone files still load); the monitor
+  feeding the timer from pose (both hands, one hand, hidden hands, a renumbered person keeping
+  their wash, no basin, no pose model); and
+  the API (`kind`, `/api/wash`, status and zone pages).
+- **Entry line:** the crossing maths (way in, round the end of the line, standing on it, first
+  seen inside, two people); entry-line zones (2 points only, no PPE, can't become an area, flip by
+  swapping points); the deadline (wash after coming in, too short and alerted once, earlier tick
+  not counting, walking back out, quick return, renumbered and washed, carry-over, off at 0); the
+  monitor logging a `hand_wash` violation with a photo (also after the person left the picture),
+  none after a wash, off without a basin; and the API and pages.
+- **Coming back:** the shirt signature (same shirt close, different far, no look when hidden, too
+  small or overlapped, close-up without hips), and the matching: a washed person back under a new
+  number keeps label and tick with no alert, someone else is a new person who must wash, two alike
+  means no guess, not matched to someone still in view or gone too long, an expired tick earned
+  again, labels never given twice, off with `KPPE_REID=false`; and the monitor end to end over the
+  entry line.
+- **Recording fixes (§2.1d):** washing that adds up across a short break (a long one still
+  starts again); entry by appearing (not in the first 15 s, a washed person coming back not asked
+  again, someone else must wash, off by default in the timer); the last attempt kept on a return;
+  a label for everyone who leaves but not for a brief glimpse; PPE results and violations kept
+  per person and carried back; steady badges (2 of 3, else what was shown); the monitor alerting
+  a person who appeared inside, `KPPE_ENTRY_MODE=line` keeping the old rule; and the page.
+- **Test-recording fixes (§2.1e):** going out wins (before the first check, while being compared;
+  crossing in later still counts); doorway hand-over (on the way out, before any check, never a
+  wash tick, not from further along the edge); look-alike visits joined (not when seen together)
+  and decisions logged; failed PPE checks counted per person across a renumbering.
+- **Same-place re-ID (§2.1f):** a return at the door matched by the door looks although the whole
+  visit's colours differ, someone else at the door not matched, no common places falling back to
+  the whole visit; a walk-through compared when it leaves (matched, or its own label); and red
+  either side of the hue seam no further apart than at any other bin boundary.
+- **Waiting on a tie (§2.1g):** looks at the basin settling a tie at the door, no "must wash" while
+  undecided, and still tied after 20 s a new person who must wash (deadline from appearing).
+- **Lost on the way in (§2.1h):** the duty passing to a new number anywhere within 4 s (not after,
+  not from someone who went out, never a wash tick) and the deadline backstop.
+- **Camera reading (§2.1i):** a slow detection step doesn't slow frame reading, a failing one
+  doesn't stop the camera, and stopping ends every camera thread.
+- **Same person on two cameras (H2):** made-up walks from camera 1's way out to camera 2's way in -
+  label and tick carried over, not washed stays not washed, too late or away from the way in is
+  someone new, different clothes is "not sure", two people together each get their own label, two
+  look-alikes wait and then "not sure", a return to camera 1 joins their first record, decided when
+  they leave; the zone kinds; and the whole path through the real monitor.
 - **Rules:** head/hand geometry including the back-of-head estimate, pose matching, every hairnet
   and glove decision including all the "can't tell" cases, dataset class spellings, confirmation,
   cooldown and reset.
@@ -464,6 +675,12 @@ python -m unittest discover -s kitchen_ppe/tests -t .
 
 ## Next
 
+- **Entry-line test (H1b):** draw the line at the door, then: come in and wash (washed, no
+  violation); come in and don't wash (violation after 60 s with the photo); come in and walk
+  straight back out (nothing).
+- **Hand-wash retest with carry-over (H1):** two people, one leaning over the basin while
+  washing: the wash must survive a renumbering, and walk-past numbers must not be listed. Then
+  H2: match people from camera 1 to camera 2.
 - **Confirmed alerts on video:** replay the test split's whole video scenes through the
   3-checks-in-a-row rule, and count how many people without a hairnet or gloves end up with an
   alert, and how many false alerts appear. This is the nearest stand-in for the pilot's "false
