@@ -16,19 +16,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..database.db import Database
+from .menus import MenuStore, RecordError
 
+# The built-in forms. The UI now shows only hygiene, receiving and docs; the others stay valid for records
+# made before. Menus the kitchen makes itself are in menus.py.
 MODULES = ("hygiene", "receiving", "prep", "cooking", "cooling", "cleaning", "pest", "waste", "equipment", "docs")
 STATUSES = ("pending", "compliant", "attention", "verified")
 MAX_FILE_BYTES = 20 * 1024 * 1024
 MAX_JSON_CHARS = 100_000
-
-
-class RecordError(ValueError):
-    """Bad input. `status` is the HTTP status the API answers with."""
-
-    def __init__(self, message: str, status: int = 400) -> None:
-        super().__init__(message)
-        self.status = status
 
 
 @dataclass(frozen=True)
@@ -76,6 +71,7 @@ class RecordStore:
     def __init__(self, db: Database, file_dir: str | Path) -> None:
         self.db = db
         self.file_dir = Path(file_dir)
+        self.menus = MenuStore(db)
 
     def get(self, record_id: int) -> Record:
         rows = self.db.query("SELECT * FROM health_records WHERE id = ?", (record_id,))
@@ -93,13 +89,13 @@ class RecordStore:
         """How many records each module has in each status (all of them, not only the listed ones)."""
         out = {m: {s: 0 for s in STATUSES} for m in MODULES}
         for r in self.db.query("SELECT module, status, COUNT(*) AS n FROM health_records GROUP BY module, status"):
-            out[r["module"]][r["status"]] = r["n"]
+            out.setdefault(r["module"], {s: 0 for s in STATUSES})[r["status"]] = r["n"]
         return out
 
     def add(self, module: str, name: str, status: str, values: dict, follow_up: dict | None = None,
             now: float | None = None) -> Record:
-        if module not in MODULES:
-            raise RecordError(f"module must be one of {', '.join(MODULES)}")
+        if module not in MODULES and not self.menus.takes_records(module):
+            raise RecordError("there is no such menu, or it has been removed")
         name, ts = _check(name, status), time.time() if now is None else now
         cur = self.db.execute(
             "INSERT INTO health_records (module, name, status, answers, follow_up, created_at, updated_at) "

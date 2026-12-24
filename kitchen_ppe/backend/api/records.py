@@ -6,6 +6,9 @@
     PATCH /api/records/{id}          the same without module, plus `updated_at` as last read (409 if it changed since)
     PUT   /api/records/{id}/file     the file itself as the body, ?name=<file name>, up to 20 MB
     GET   /api/records/{id}/file     that file
+    GET   /api/menus                 the kitchen's own menus and their checklists, removed (archived) ones too
+    POST  /api/menus                 {name, description, icon, items: [{label, kind, min, max}]}
+    PATCH /api/menus/{id}            the same plus archived and `updated_at` as last read
     GET   /api/settings              wash_min_s, wash_valid_s, confirm_checks, hairnet_absence_counts
     PATCH /api/settings              any of them; applies at once and is kept over .env
 """
@@ -18,7 +21,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt
 
 from ..ppe.tuning import Tuning, TuningError
-from ..records.store import MAX_FILE_BYTES, RecordError, RecordStore
+from ..records.menus import MenuStore, RecordError
+from ..records.store import MAX_FILE_BYTES, RecordStore
 
 # Shown in the page. Anything else is only ever downloaded: an uploaded web page must not run here.
 INLINE = {"image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf"}
@@ -36,6 +40,25 @@ class RecordIn(RecordBody):
 
 
 class RecordPatch(RecordBody):
+    updated_at: float
+
+
+class MenuItem(BaseModel):
+    label: str
+    kind: str = "check"
+    min: float | None = None
+    max: float | None = None
+
+
+class MenuIn(BaseModel):
+    name: str
+    description: str = ""
+    icon: str = "board"
+    items: list[MenuItem]
+
+
+class MenuPatch(MenuIn):
+    archived: bool = False
     updated_at: float
 
 
@@ -85,6 +108,20 @@ def add_record_routes(app: FastAPI, records: RecordStore) -> None:
         return FileResponse(path, media_type=kind if inline else "application/octet-stream", filename=name,
                             content_disposition_type="inline" if inline else "attachment",
                             headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+
+
+def add_menu_routes(app: FastAPI, menus: MenuStore) -> None:
+    @app.get("/api/menus")
+    def list_menus() -> list[dict]:
+        return menus.list()
+
+    @app.post("/api/menus")
+    def add_menu(body: MenuIn) -> dict:
+        return menus.add(**body.model_dump())
+
+    @app.patch("/api/menus/{menu_id}")
+    def update_menu(menu_id: int, body: MenuPatch) -> dict:
+        return menus.update(menu_id, seen=body.updated_at, **body.model_dump(exclude={"updated_at"}))
 
 
 def add_settings_routes(app: FastAPI, tuning: Tuning) -> None:

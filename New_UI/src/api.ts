@@ -52,6 +52,10 @@ export type HealthRecord = {
 };
 export type RecordDraft = Pick<HealthRecord, 'name' | 'status' | 'values' | 'follow_up'>;
 export type RecordSummary = Record<string, Record<RecordStatus, number>>;
+export type MenuItemKind = 'check' | 'number' | 'text' | 'date' | 'datetime-local';
+export type MenuItem = { label: string; kind: MenuItemKind; min: number | null; max: number | null };
+export type MenuDraft = { name: string; description: string; icon: string; items: MenuItem[] };
+export type Menu = MenuDraft & { id: number; module: string; archived: boolean; updated_at: number };
 export type Settings = { wash_min_s: number; wash_valid_s: number; confirm_checks: number; hairnet_absence_counts: boolean };
 
 export class ApiError extends Error {
@@ -97,6 +101,11 @@ export const api = {
   addRecord: (module: string, r: RecordDraft) => send<HealthRecord>('POST', '/api/records', { module, ...r }),
   updateRecord: (id: number, updated_at: number, r: RecordDraft) => send<HealthRecord>('PATCH', `/api/records/${id}`, { updated_at, ...r }),
   attachFile: (id: number, file: File) => request<HealthRecord>(`/api/records/${id}/file?name=${q(file.name)}`, { method: 'PUT', body: file }),
+  menus: () => request<Menu[]>('/api/menus'),
+  addMenu: (m: MenuDraft) => send<Menu>('POST', '/api/menus', m),
+  updateMenu: (now: Menu, m: MenuDraft & { archived: boolean }) => send<Menu>('PATCH', `/api/menus/${now.id}`, {
+    name: m.name, description: m.description, icon: m.icon, items: m.items, archived: m.archived, updated_at: now.updated_at,
+  }),
   settings: () => request<Settings>('/api/settings'),
   saveSettings: (s: Settings) => send<Settings>('PATCH', '/api/settings', s),
 };

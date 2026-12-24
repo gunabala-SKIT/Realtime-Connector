@@ -73,8 +73,10 @@ npm run build
 While changing the UI, `npm run dev` shows edits at once on http://localhost:8443, with the backend
 running as well. The built-in pages it replaced are kept on the branch `backup/old-kitchen-ui`.
 
-Every screen runs on this backend. Manual health checks (ten categories, with file attachments up to
-20 MB) are kept in the same database, files in `media/records` (`KPPE_RECORDS_DIR`); records can be
+Every screen runs on this backend. Three manual checks are standard: Personal Hygiene, Food Receiving
+& Storage, and Documentation & Compliance. **Menus & Checklists** is where the kitchen adds its own
+menus and checklists (yes/no, number with limits, text, date), from scratch or from a ready-made one;
+removing a menu hides it and keeps its records. Manual health checks (with file attachments up to 20 MB) are kept in the same database, files in `media/records` (`KPPE_RECORDS_DIR`); records can be
 edited but not deleted. A check with a failed answer, or a cooking temperature below the required
 one, can't be saved as compliant. The health score is compliant + verified checks out of all
 recorded ones. **System Configuration** changes four settings at once for every camera; once saved

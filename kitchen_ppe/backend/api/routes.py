@@ -51,7 +51,7 @@ from ..zones.store import PPE_ITEMS, ZoneError, ZoneStore
 from ..ppe.tuning import Tuning
 from ..records.store import RecordStore
 from .frontend import UI_DIR, add_ui
-from .records import add_record_routes, add_settings_routes
+from .records import add_menu_routes, add_record_routes, add_settings_routes
 
 
 class _JpegSource(Protocol):
@@ -262,6 +262,7 @@ def create_app(runner: CameraRunner | None = None, tracker: PersonTracker | None
 
     if record_store is not None:
         add_record_routes(app, record_store)
+        add_menu_routes(app, record_store.menus)
     if tuning is not None:
         add_settings_routes(app, tuning)
     add_ui(app, ui_dir)

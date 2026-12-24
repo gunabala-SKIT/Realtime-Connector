@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { modules, groups, docCategories } from './kitchen';
-import { api, recordFileUrl, usePoll, type HealthRecord, type RecordStatus, type Settings } from './api';
+import { modules, groups, docCategories, standard } from './kitchen';
+import { MenusPage } from './menus';
+import { api, recordFileUrl, usePoll, type HealthRecord, type Menu, type MenuItem, type RecordStatus, type Settings } from './api';
 import { CameraSelect, DashboardMonitor, Evidence, LivePage, SystemPage, ViolationsPage, ZonesPage, type Ctx } from './monitoring';
 import { card, Dialog, Icon, input, primary, softButton, Tag } from './ui';
-import overviewStill from './assets/kitchen-stills/overview.webp';
 
 const pending = 'Pending|Pendiente', good = 'Compliant|Conforme', attention = 'Attention required|Requiere atención', verified = 'Verified|Verificado';
 type FollowUp = {action:string; owner:string; due:string; recorded:string; attempts:{by:string; notes:string; pass:boolean; at:string}[]};
@@ -14,16 +14,26 @@ const toItem=(r:HealthRecord):Item=>({id:r.id,mod:r.module,name:r.name,status:st
 type Modal = {kind:'edit'|'view'; item:Item} | {kind:'quick'|'score'};
 const observationTime = 'Recorded at|Registrado el', inspector = 'Observed by|Observado por', notes = 'Notes / findings|Notas o hallazgos';
 const yes = 'Yes|Sí', no = 'No|No', na = 'Not applicable|No aplica';
-const hygieneFields = modules[0].fields
-  .replace('Hairnet and gloves (manual verification)|Red y guantes (verificación manual)@check','Hairnet worn|Red colocada@check;Gloves worn|Guantes colocados@check')
-  .replace('Soap and paper towels stocked|Jabón y papel disponibles@check','Soap stocked|Jabón disponible@check;Paper towels stocked|Papel disponible@check')
-  .split(';').map(f=>f.split('@'));
+type Module = {id:string; icon:string; title:string; desc:string; fields:string; menu?:Menu};
+const fieldsOf=(m:Module):string[][]=>m.menu?m.menu.items.map(i=>[i.label,i.kind]):m.fields.split(';').map(f=>f.split('@'));
+const menuModule=(menu:Menu):Module=>({id:menu.module,icon:menu.icon,title:menu.name,desc:menu.description,fields:'',menu});
+const hygieneFields = fieldsOf(modules[0]);
+/** The observations a hygiene record was made with: today's checklist, plus any asked before it was shortened. */
+const hygieneChecks=(values:Record<string,string>)=>[...hygieneFields.filter(([,kind])=>kind==='check').map(([f])=>f),...Object.keys(values).filter(f=>[yes,no,na].includes(values[f])&&!hygieneFields.some(([x])=>x===f))];
+const limits=(i:MenuItem)=>i.min!==null&&i.max!==null?`${i.min} – ${i.max}`:i.min!==null?`≥ ${i.min}`:i.max!==null?`≤ ${i.max}`:'';
 const required='Required internal temperature (°C)|Temperatura interna requerida (°C)', measured='Measured internal temperature (°C)|Temperatura interna medida (°C)';
 const isSighting=(mod:string,f:string)=>mod==='pest'&&f.includes('observations');
 /** Why a form cannot be saved as compliant: every answer that reports a problem. */
-function problems(mod:string, values:Record<string,string>):string[] {
-  const fields=mod==='hygiene'?hygieneFields:(modules.find(m=>m.id===mod)?.fields||'').split(';').map(f=>f.split('@'));
-  const found=fields.filter(([f,kind])=>kind==='check'&&values[f]===(isSighting(mod,f)?'Observed|Observado':no)).map(([f])=>f);
+function problems(m:Module, values:Record<string,string>):string[] {
+  const mod=m.id;
+  if(m.menu)return m.menu.items.flatMap(i=>{
+    const v=values[i.label], unanswered='not answered|sin responder';
+    const why=i.kind==='check'?(!v?unanswered:v===no?'No|No':''):i.kind==='number'?(!v?unanswered:(i.min!==null&&Number(v)<i.min)||(i.max!==null&&Number(v)>i.max)?`${v} (${limits(i)})`:''):'';
+    if(!why)return [];
+    const [en,es=en]=why.split('|');
+    return [`${i.label}: ${en}|${i.label}: ${es}`];
+  });
+  const found=mod==='hygiene'?hygieneChecks(values).filter(f=>values[f]===no):fieldsOf(m).filter(([f,kind])=>kind==='check'&&values[f]===(isSighting(mod,f)?'Observed|Observado':no)).map(([f])=>f);
   if(mod==='cooking'){
     if(!values[required]||!values[measured])found.push('Required and measured internal temperatures are both needed|Se necesitan la temperatura interna requerida y la medida');
     else if(Number(values[measured])<Number(values[required]))found.push('Measured temperature is below the required temperature|La temperatura medida es menor que la requerida');
@@ -33,12 +43,6 @@ function problems(mod:string, values:Record<string,string>):string[] {
 /** Days until a record's expiry date; 0 or less once it has passed. */
 const daysLeft=(i:Item)=>{const v=i.values['Expiry date|Fecha de caducidad'];return v?Math.ceil((new Date(`${v}T23:59:59`).getTime()-Date.now())/86400000):null;};
 const localNow=()=>{const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);};
-function CameraImage({alt,src,contain=false}:{alt:string;src:string;contain?:boolean}) {
-  const [failedSrc,setFailedSrc]=useState<string>();
-  return !src||failedSrc===src
-    ? <div className="absolute inset-0 grid place-items-center bg-soft p-2" role="img" aria-label={alt||undefined}><Icon name="camera" size={22}/></div>
-    : <img src={src} onError={()=>setFailedSrc(src)} alt={alt} className={`absolute inset-0 h-full w-full ${contain?'object-contain':'object-cover'}`}/>;
-}
 function FilePreview({item,label}:{item:Item;label:string}) {
   const url=recordFileUrl(item.id!,item.updatedAt||0), ext=(item.fileName||'').toLowerCase().split('.').pop()||'';
   return <div className="my-4 rounded-lg border border-soft p-3">
@@ -59,8 +63,18 @@ export default function App() {
   useEffect(()=>{if(toast){const id=setTimeout(()=>setToast(''),3600);return ()=>clearTimeout(id);}},[toast]);
   const today=new Date();
   const date=today.toLocaleDateString(lang,{weekday:'long',month:'long',day:'numeric',year:'numeric'});
-  const title=groups.flatMap(g=>g[1]).find(x=>x[0]===page)?.[2]||'Health Checks|Controles de higiene';
-  const current=modules.find(m=>m.id===page);
+  const health=usePoll('records',async()=>{
+    const [records,summary,menus]=await Promise.all([api.records(),api.recordSummary(),api.menus()]);
+    return {items:records.map(toItem),summary,menus};
+  },10000);
+  const own=(health.data?.menus||[]).filter(m=>!m.archived).map(menuModule);
+  /** What can be filled in now; `moduleOf` also knows forms that are only left in old records. */
+  const shown:Module[]=[...standard,...own];
+  const moduleOf=(id:string):Module=>[...modules,...(health.data?.menus||[]).map(menuModule)].find(m=>m.id===id)||{id,icon:'board',title:'Removed menu|Menú eliminado',desc:'',fields:''};
+  const yours='YOUR CHECKLISTS|SUS LISTAS';
+  const nav=[...groups.slice(0,-1),[yours,own.map(m=>[m.id,m.icon,m.title])] as [string,string[][]],...groups.slice(-1)];
+  const title=nav.flatMap(g=>g[1]).find(x=>x[0]===page)?.[2]||'Health Checks|Controles de higiene';
+  const current=shown.find(m=>m.id===page);
   const system=usePoll('overview',async()=>{
     const [cameras,summary,latest,zones]=await Promise.all([api.cameras(),api.summary(),api.violations({limit:1}),api.zones()]);
     return {cameras,summary,zones,newest:latest[0]?.id??0};
@@ -73,17 +87,13 @@ export default function App() {
     if(lastSeen.current!==undefined&&newest>lastSeen.current)setToast('New AI violation logged.|Nueva infracción de IA registrada.');
     lastSeen.current=newest;
   },[newest]);
-  const health=usePoll('records',async()=>{
-    const [records,summary]=await Promise.all([api.records(),api.recordSummary()]);
-    return {items:records.map(toItem),summary};
-  },10000);
   const items=health.data?.items||[];
   const total=(status:RecordStatus,mod?:string)=>Object.entries(health.data?.summary||{}).reduce((n,[m,c])=>!mod||m===mod?n+c[status]:n,0);
   const passed=total('compliant')+total('verified'), recorded=passed+total('attention')+total('pending');
   const score=recorded?`${Math.round(passed/recorded*100)}%`:'—';
   const counts={done:recorded-total('pending'),pending:total('pending'),active:cameras.filter(c=>c.connected).length};
   const activeToday=system.data?system.data.summary.by_status.open+system.data.summary.by_status.ack:0;
-  const navigate=(id:string, f='')=>{setPage(id);setFilter(f);setQuery('');setTab('');setMobile(false);setPop('');setError(''); const g=groups.find(x=>x[1].some(y=>y[0]===id));if(g)setGroup(prev=>({...prev,[g[0]]:true}));window.scrollTo(0,0);};
+  const navigate=(id:string, f='')=>{setPage(id);setFilter(f);setQuery('');setTab('');setMobile(false);setPop('');setError(''); const g=nav.find(x=>x[1].some(y=>y[0]===id));if(g)setGroup(prev=>({...prev,[g[0]]:true}));window.scrollTo(0,0);};
   const show=(m:Modal)=>{setError('');setModal(m.kind==='edit'&&m.item.mod==='hygiene'&&m.item.status!==pending?{kind:'view',item:m.item}:m);setPop('');};
   const note=(s:string)=>setToast(s);
   const message=(e:unknown)=>`${t('Could not save.|No se pudo guardar.')} ${e instanceof Error?e.message:String(e)}`;
@@ -117,12 +127,12 @@ export default function App() {
       <div className="mb-6 grid items-start gap-4 xl:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
         <DashboardMonitor ctx={ctx} action={link('Open monitoring|Abrir monitoreo',()=>navigate('live'))}/>
         <div className={card}>{section('Priority actions|Acciones prioritarias','Manual checks that need follow-up|Controles manuales para seguimiento',<Tag tone="amber">{priorities.length} {t('to review|por revisar')}</Tag>)}
-          <div className="px-5">{priorities.length?priorities.slice(0,5).map((i,n)=>{const m=modules.find(x=>x.id===i.mod)!;return <button key={i.id} onClick={()=>openItem(i)} className="flex min-h-[55px] w-full items-center gap-3 border-t border-soft py-2 text-left hover:bg-paper"><span className={`grid size-8 shrink-0 place-items-center rounded-lg ${i.status===attention?'bg-[#f5dede] text-[#873c3c]':n===0?'bg-[#f7ecd8] text-[#745323]':'bg-[#edf1f6] text-[#425774]'}`}><Icon name={m.icon} size={16}/></span><span className="min-w-0 flex-1"><strong className="block leading-tight">{t(i.name)}</strong><span className="mt-0.5 block leading-tight text-muted">{t(m.title)}</span></span><Icon name="chevron" size={15} className="text-muted"/></button>}):<p className="py-4 text-muted">{t('No priorities to review.|No hay prioridades por revisar.')}</p>}</div>
+          <div className="px-5">{priorities.length?priorities.slice(0,5).map((i,n)=>{const m=moduleOf(i.mod);return <button key={i.id} onClick={()=>openItem(i)} className="flex min-h-[55px] w-full items-center gap-3 border-t border-soft py-2 text-left hover:bg-paper"><span className={`grid size-8 shrink-0 place-items-center rounded-lg ${i.status===attention?'bg-[#f5dede] text-[#873c3c]':n===0?'bg-[#f7ecd8] text-[#745323]':'bg-[#edf1f6] text-[#425774]'}`}><Icon name={m.icon} size={16}/></span><span className="min-w-0 flex-1"><strong className="block leading-tight">{t(i.name)}</strong><span className="mt-0.5 block leading-tight text-muted">{t(m.title)}</span></span><Icon name="chevron" size={15} className="text-muted"/></button>}):<p className="py-4 text-muted">{t('No priorities to review.|No hay prioridades por revisar.')}</p>}</div>
           <div className="border-t border-soft px-5">{link('View all pending checks|Ver todos los controles pendientes',()=>navigate('checksPending'))}</div>
         </div>
       </div>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><div><h2 className="font-display text-xl font-extrabold tracking-tight">{t('Kitchen health checks|Controles de higiene')}</h2><p className="mt-1 text-muted">{t('Ten manual health and safety categories|Diez categorías de controles manuales')}</p></div><Tag tone="blue">{t('Manual inspections|Inspecciones manuales')}</Tag></div>
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5">{modules.map(m=>{const p=total('pending',m.id),a=total('attention',m.id),ok=total('compliant',m.id)+total('verified',m.id);return <button key={m.id} onClick={()=>navigate(m.id)} className={`${card} p-4 text-left hover:border-slateblue`}><div className="mb-2 flex items-center justify-between"><Icon name={m.icon} className="text-slateblue"/><Icon name="chevron" size={15}/></div><strong>{t(m.title)}</strong><div className="mt-2"><Tag tone={a?'red':p?'amber':ok?'green':'neutral'}>{t(a?attention:p?pending:ok?good:'No records|Sin registros')}</Tag></div><div className="mt-2 text-muted">{p} {t('pending|pendientes')} · {a} {t('need attention|requieren atención')}</div></button>;})}</div>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><div><h2 className="font-display text-xl font-extrabold tracking-tight">{t('Kitchen health checks|Controles de higiene')}</h2><p className="mt-1 text-muted">{t('The manual checks your team does|Los controles manuales que hace su equipo')}</p></div>{link('Menus & checklists|Menús y listas',()=>navigate('menus'))}</div>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{shown.map(m=>{const p=total('pending',m.id),a=total('attention',m.id),ok=total('compliant',m.id)+total('verified',m.id);return <button key={m.id} onClick={()=>navigate(m.id)} className={`${card} p-4 text-left hover:border-slateblue`}><div className="mb-2 flex items-center justify-between"><Icon name={m.icon} className="text-slateblue"/><Icon name="chevron" size={15}/></div><strong>{t(m.title)}</strong><div className="mt-2"><Tag tone={a?'red':p?'amber':ok?'green':'neutral'}>{t(a?attention:p?pending:ok?good:'No records|Sin registros')}</Tag></div><div className="mt-2 text-muted">{p} {t('pending|pendientes')} · {a} {t('need attention|requieren atención')}</div></button>;})}</div>
       <div className="mt-5">{evidence()}</div>
     </>;
   };
@@ -130,11 +140,11 @@ export default function App() {
   const stamp=(s:string)=>new Date(s).toLocaleString(lang,{dateStyle:'medium',timeStyle:'short'});
   const recordDate=(i:Item)=>i.mod==='hygiene'&&i.values[observationTime]?stamp(i.values[observationTime]):Object.entries(i.values).find(([k,v])=>/^(Recorded at|Received on|Last updated|Inspection date|Completed at)/.test(k)&&v)?.[1]?.replace('T',' ')||(i.createdAt?new Date(i.createdAt*1000).toLocaleString(lang,{dateStyle:'medium',timeStyle:'short'}):'—');
   const expiry=(i:Item)=>{const days=daysLeft(i);return days!==null&&days<=30?<Tag tone={days<=0?'red':'amber'}>{t(days<=0?'Expired|Caducado':'Expiring soon|Próximo a vencer')}</Tag>:null;};
-  const records=(list:Item[],label:string,docs=false,cleaning=false)=><div className={card}>{section(label,'Manual records|Registros manuales')}{search([pending,good,attention,verified])}
-    {!list.length?<p className="border-t border-soft p-6 text-muted">{t(!health.data?'Loading…|Cargando…':query||filter||tab?'No records match your filters.|Ningún registro coincide con los filtros.':'No records yet.|Aún no hay registros.')}</p>:docs?<div className="grid gap-3 px-5 pb-5 sm:grid-cols-2 lg:grid-cols-3">{list.map(i=><div key={i.id} className="rounded-lg border border-soft p-4"><Icon name="file" className="mb-2 text-slateblue"/><h3 className="font-bold">{t(i.name)}</h3><p className="mt-1 break-all text-muted">{i.fileName||t('No file attached|Sin archivo adjunto')}</p><div className="mt-3 flex flex-wrap gap-2">{status(i.status)}{expiry(i)}</div><div className="mt-3 flex flex-wrap gap-2"><button className={softButton} onClick={()=>show({kind:'view',item:i})}>{t('Preview|Vista previa')}</button><button className={softButton} onClick={()=>show({kind:'edit',item:i})}>{t('Edit|Editar')}</button></div></div>)}</div>:<div className="overflow-x-auto"><table className="w-full text-left"><thead className="bg-soft/60"><tr>{['Record|Registro','Category|Categoría','Date|Fecha','Status|Estado','Actions|Acciones'].map(h=><th key={h} className="px-5 py-3 font-bold">{t(h)}</th>)}</tr></thead><tbody>{list.map(i=><tr key={i.id} className="border-t border-soft"><td className="min-w-36 px-5 py-3 font-bold">{t(i.name)}</td><td className="px-5 py-3 text-muted">{t(modules.find(m=>m.id===i.mod)!.title)}</td><td className="whitespace-nowrap px-5 py-3 text-muted">{recordDate(i)} {expiry(i)}</td><td className="px-5 py-3">{status(i.status)}</td><td className="px-5 py-1"><div className="flex gap-1.5">{cleaning&&i.status===pending&&<button disabled={busy} className={softButton} aria-label={t('Complete task|Completar tarea')} onClick={()=>void updateStatus(i,good)}><Icon name="check" size={16}/></button>}<button className={softButton} onClick={()=>show({kind:'view',item:i})}>{t('View|Ver')}</button><button className={softButton} onClick={()=>show({kind:'edit',item:i})}>{t('Edit|Editar')}</button></div></td></tr>)}</tbody></table></div>}
+  const records=(list:Item[],label:string,docs=false)=><div className={card}>{section(label,'Manual records|Registros manuales')}{search([pending,good,attention,verified])}
+    {!list.length?<p className="border-t border-soft p-6 text-muted">{t(!health.data?'Loading…|Cargando…':query||filter||tab?'No records match your filters.|Ningún registro coincide con los filtros.':'No records yet.|Aún no hay registros.')}</p>:docs?<div className="grid gap-3 px-5 pb-5 sm:grid-cols-2 lg:grid-cols-3">{list.map(i=><div key={i.id} className="rounded-lg border border-soft p-4"><Icon name="file" className="mb-2 text-slateblue"/><h3 className="font-bold">{t(i.name)}</h3><p className="mt-1 break-all text-muted">{i.fileName||t('No file attached|Sin archivo adjunto')}</p><div className="mt-3 flex flex-wrap gap-2">{status(i.status)}{expiry(i)}</div><div className="mt-3 flex flex-wrap gap-2"><button className={softButton} onClick={()=>show({kind:'view',item:i})}>{t('Preview|Vista previa')}</button><button className={softButton} onClick={()=>show({kind:'edit',item:i})}>{t('Edit|Editar')}</button></div></div>)}</div>:<div className="overflow-x-auto"><table className="w-full text-left"><thead className="bg-soft/60"><tr>{['Record|Registro','Category|Categoría','Date|Fecha','Status|Estado','Actions|Acciones'].map(h=><th key={h} className="px-5 py-3 font-bold">{t(h)}</th>)}</tr></thead><tbody>{list.map(i=><tr key={i.id} className="border-t border-soft"><td className="min-w-36 px-5 py-3 font-bold">{t(i.name)}</td><td className="px-5 py-3 text-muted">{t(moduleOf(i.mod).title)}</td><td className="whitespace-nowrap px-5 py-3 text-muted">{recordDate(i)} {expiry(i)}</td><td className="px-5 py-3">{status(i.status)}</td><td className="px-5 py-1"><div className="flex gap-1.5">{i.mod==='cleaning'&&i.status===pending&&<button disabled={busy} className={softButton} aria-label={t('Complete task|Completar tarea')} onClick={()=>void updateStatus(i,good)}><Icon name="check" size={16}/></button>}<button className={softButton} onClick={()=>show({kind:'view',item:i})}>{t('View|Ver')}</button><button className={softButton} onClick={()=>show({kind:'edit',item:i})}>{t('Edit|Editar')}</button></div></td></tr>)}</tbody></table></div>}
   </div>;
   async function updateStatus(i:Item, s:string) {
-    const found=s===good?problems(i.mod,i.values):[];
+    const found=s===good?problems(moduleOf(i.mod),i.values):[];
     if(found.length){const why=blocked(found);setError(why);note(why);return;}
     const values=i.mod==='cleaning'&&s===good?{...i.values,'Completed at|Completado el':localNow()}:i.values;
     setBusy(true);
@@ -144,7 +154,7 @@ export default function App() {
   }
   const blocked=(found:string[])=>`${t('This cannot be marked compliant:|No se puede marcar como conforme:')} ${found.map(t).join('; ')}.`;
   const hygieneReview=(item:Item)=>{
-    const follow=item.followUp, failed=hygieneFields.filter(([key])=>item.values[key]===no);
+    const follow=item.followUp, checks=hygieneChecks(item.values), failed=checks.filter(key=>item.values[key]===no);
     const save=async(next:Item)=>{
       setBusy(true);setError('');
       try{setModal({kind:'view',item:await store(next)});requestAnimationFrame(()=>document.getElementById('hygiene-follow-up')?.focus());}
@@ -155,14 +165,14 @@ export default function App() {
     return <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">{status(item.status)}<span className="text-muted">{t('Manual observation|Observación manual')}{item.values[observationTime]?` · ${stamp(item.values[observationTime])}`:''}</span></div>
       <dl className="grid gap-2 sm:grid-cols-2">{[...hygieneFields.slice(0,2).map(([key])=>key),inspector].map(key=><div className="rounded-lg bg-soft p-3" key={key}><dt className="font-semibold">{t(key)}</dt><dd className="break-words">{t(item.values[key]||'—')}</dd></div>)}</dl>
-      <div className="overflow-hidden rounded-lg border border-ink/20"><h3 className="bg-soft px-3 py-2 font-bold">{t('Observed checklist|Lista de observación')}</h3>{hygieneFields.filter(([,kind])=>kind==='check').map(([key])=><div className="flex items-center justify-between gap-3 border-t border-ink/15 px-3 py-2" key={key}><span>{t(key)}</span><Tag tone={item.values[key]===no?'red':item.values[key]===yes?'green':'neutral'}>{t(item.values[key]||'Not recorded|Sin registrar')}</Tag></div>)}</div>
+      <div className="overflow-hidden rounded-lg border border-ink/20"><h3 className="bg-soft px-3 py-2 font-bold">{t('Observed checklist|Lista de observación')}</h3>{checks.map(key=><div className="flex items-center justify-between gap-3 border-t border-ink/15 px-3 py-2" key={key}><span>{t(key)}</span><Tag tone={item.values[key]===no?'red':item.values[key]===yes?'green':'neutral'}>{t(item.values[key]||'Not recorded|Sin registrar')}</Tag></div>)}</div>
       {item.values[notes]&&<div className="rounded-lg bg-soft p-3"><h3 className="font-bold">{t(notes)}</h3><p className="whitespace-pre-wrap break-words">{t(item.values[notes])}</p></div>}
       {item.fileName&&<FilePreview item={item} label={t('Inspection attachment|Adjunto de inspección')}/>}
       {item.status===pending&&<button className={primary} onClick={()=>show({kind:'edit',item})}>{t('Record observations|Registrar observaciones')}</button>}
       {failed.length>0&&<section className="space-y-3 rounded-lg border border-ink/20 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2"><h3 id="hygiene-follow-up" tabIndex={-1} className="font-display text-lg font-extrabold">{t('Corrective action & verification|Acción correctiva y verificación')}</h3><div role="status"><Tag tone={item.status===verified?'green':'amber'}>{t(followState)}</Tag></div></div>
         <p>{t('Follow your site procedure to contain the issue. Do not clear the finding until all failed checks have been rechecked in person.|Siga el procedimiento del sitio para contener el problema. No cierre el hallazgo hasta verificar en persona todos los controles fallidos.')}</p>
-        <ul className="list-disc space-y-1 pl-5">{failed.map(([key])=><li key={key}>{t(key)}</li>)}</ul>
+        <ul className="list-disc space-y-1 pl-5">{failed.map(key=><li key={key}>{t(key)}</li>)}</ul>
         {!follow?<form className="space-y-3" onSubmit={e=>{
           e.preventDefault();const d=new FormData(e.currentTarget);
           const action=String(d.get('action')||'').trim(),owner=String(d.get('owner')||'').trim(),due=String(d.get('due')||'');
@@ -193,27 +203,12 @@ export default function App() {
       </section>}
     </div>;
   };
-  const moduleVisual=(m:typeof modules[number])=>{
-    const rows=items.filter(i=>i.mod===m.id).sort((a,b)=>a.id!-b.id!);   // oldest first, as the charts read
-    const sections:Record<string,string[][]>={
-      receiving:[['box','Delivery inspections|Inspecciones de entrega','Supplier, product, condition and receiving temperature|Proveedor, producto, estado y temperatura'],['snow','Storage controls|Controles de almacenamiento','Cold storage, dry goods, FIFO and expiry dates|Almacenamiento en frío, productos secos, PEPS y caducidad']],
-      pest:[['bug','Sightings & evidence|Avistamientos y evidencias','Record observations and attach a photo|Registre observaciones y adjunte una foto'],['file','Protection & service|Protección y servicio','Doors, windows, drains and service records|Puertas, ventanas, desagües y registros de servicio']],
-      waste:[['trash','Food waste|Residuos alimentarios','Covered, identified bins and scheduled removal|Contenedores cubiertos e identificados y retiro programado'],['layers','Recycling|Reciclaje','Segregation and a clean collection area|Separación y zona de recolección limpia']],
-      equipment:[['tools','Equipment checks|Controles de equipos','Refrigeration, probes and maintenance|Refrigeración, sondas y mantenimiento'],['scan','Facility inspection|Inspección de instalaciones','Surfaces, ventilation and lighting|Superficies, ventilación e iluminación']],
-      cleaning:[['spray','Daily cleaning checklist|Lista de limpieza diaria','Complete tasks and verify food-contact surfaces|Complete tareas y verifique superficies de contacto'],['calendar','Deep-cleaning schedule|Programa de limpieza profunda','Review scheduled activities and completion records|Revise las actividades programadas y sus registros']],
-    };
+  const moduleVisual=(m:Module)=>{
+    const rows=items.filter(i=>i.mod===m.id);
+    if(m.menu)return <div className={`${card} p-5`}><div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-display text-lg font-extrabold">{t('Checklist|Lista de control')}</h2><button className={softButton} onClick={()=>navigate('menus')}><Icon name="settings" size={17}/>{t('Manage menus|Gestionar menús')}</button></div><ul className="mt-3 grid gap-x-6 gap-y-2 sm:grid-cols-2 xl:grid-cols-3">{m.menu.items.map(i=><li key={i.label} className="flex items-start gap-2"><Icon name={i.kind==='check'?'circle':i.kind==='number'?'thermo':i.kind==='text'?'file':'calendar'} size={17} className="mt-0.5 text-slateblue"/><span className="min-w-0 break-words">{i.label}{limits(i)&&<span className="text-muted"> ({limits(i)})</span>}</span></li>)}</ul></div>;
     if(m.id==='hygiene')return <div className={`${card} flex flex-wrap items-center justify-between gap-3 p-5`}><div><h2 className="font-display text-lg font-extrabold">{t('Manual hygiene workflow|Flujo manual de higiene')}</h2><p className="mt-1">{t('Open a record to review observations, assign an action and verify corrections. AI evidence is reviewed separately.|Abra un registro para revisar observaciones, asignar una acción y verificar las correcciones. La evidencia de IA se revisa por separado.')}</p></div><Tag tone="amber">{rows.filter(i=>i.status===attention).length} {t('open findings|hallazgos abiertos')}</Tag></div>;
-    if(m.id==='prep')return <div className={`${card} grid items-center gap-4 p-4 sm:grid-cols-2`}><div className="relative h-40 overflow-hidden rounded-lg"><CameraImage src={overviewStill} alt={t('Example preparation area|Área de preparación de ejemplo')}/></div><div><Icon name="scan" className="mb-2 text-ink"/><h2 className="text-lg font-bold">{t('Preparation zones|Zonas de preparación')}</h2><p className="mt-1 text-muted">{t('Link an inspection to a saved camera zone; check separation and sanitation manually.|Vincule una inspección a una zona guardada y compruebe la separación y la desinfección manualmente.')}</p>{link('Open kitchen zones|Abrir zonas de cocina',()=>navigate('zones'))}</div></div>;
-    if(m.id==='cooking'||m.id==='cooling'){
-      const cooling=m.id==='cooling', choices=['Cooling|Enfriamiento','Hot holding|Conservación caliente','Cold holding|Conservación fría'];
-      const selectedTab=tab||choices[0], key=cooling?[ 'Cooling temperature (°C)|Temperatura de enfriamiento (°C)','Hot holding temperature (°C)|Temperatura de conservación caliente (°C)','Cold holding temperature (°C)|Temperatura de conservación fría (°C)'][choices.indexOf(selectedTab)]:'Measured internal temperature (°C)|Temperatura interna medida (°C)';
-      const readings=rows.filter(i=>i.values[key]);
-      const latest=readings.at(-1)?.values[key], nums=readings.map(r=>Number(r.values[key]));
-      const low=Math.min(...nums), range=Math.max(...nums)-low||1;
-      return <div className={`${card} p-5`}><div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-display text-lg font-extrabold">{t(cooling?'Temperature timeline|Historial de temperatura':'Internal temperature readings|Lecturas de temperatura interna')}</h2>{cooling&&<div className="flex flex-wrap gap-2">{choices.map(c=><button key={c} className={`${softButton} ${selectedTab===c?'!bg-lavender':''}`} aria-pressed={selectedTab===c} onClick={()=>setTab(c)}>{t(c)}</button>)}</div>}</div><div className="mt-3 flex flex-wrap items-center gap-7"><div className="grid size-32 content-center justify-items-center rounded-full border-[9px] border-[#edf1f6] border-t-slateblue border-r-slateblue"><Icon name="thermo" className="text-slateblue"/><strong className="text-2xl">{latest?`${latest}°C`:'—'}</strong></div><div className="min-w-0 flex-1"><p className="font-bold">{t(latest?'Last recorded reading|Última lectura registrada':'No recorded readings|Sin lecturas registradas')}</p><p className="mt-1 text-muted">{t('Enter your site’s required limits in the inspection. The app does not prescribe limits.|Ingrese los límites exigidos por su instalación. La aplicación no establece límites.')}</p>{cooling&&readings.length>0&&<svg className="mt-3 h-14 w-full max-w-md rounded bg-paper" viewBox="0 0 250 55" preserveAspectRatio="none" role="img" aria-label={t('Recorded temperature trend|Tendencia de temperaturas registradas')}>{nums.length>1&&<polyline fill="none" stroke="#7088ab" strokeWidth="2" points={nums.map((n,i)=>`${10+i*230/(nums.length-1)},${nums.length===1?27:42-(n-low)*30/range}`).join(' ')}/ >}{nums.map((n,i)=><circle key={i} cx={10+i*230/Math.max(nums.length-1,1)} cy={nums.length===1?27:42-(n-low)*30/range} r="4" fill="#7088ab"/>)}</svg>}</div></div></div>;
-    }
     if(m.id==='docs') return <div className={`${card} p-5`}><h2 className="font-display text-lg font-extrabold">{t('Required documentation|Documentación requerida')}</h2><div className="mt-3 flex flex-wrap gap-2">{docCategories.map(c=><button key={c} className={`${softButton} ${tab===c?'!bg-lavender':''}`} aria-pressed={tab===c} onClick={()=>setTab(tab===c?'':c)}>{t(c)}</button>)}</div></div>;
-    return sections[m.id]&&<div className="grid gap-4 sm:grid-cols-2">{sections[m.id].map(([icon,label,desc],i)=><div className={`${card} p-5`} key={label}><span className="mb-3 grid size-10 place-items-center rounded-lg bg-[#edf1f6] text-[#425774]"><Icon name={icon}/></span><h2 className="font-display text-lg font-extrabold">{t(label)}</h2><p className="mt-1 text-muted">{t(desc)}</p>{link(i===0?'Record a check|Registrar control':'Open related checklist|Abrir lista relacionada',()=>show({kind:'edit',item:{id:null,mod:m.id,name:label,status:pending,values:m.id==='cleaning'&&i===1?{'Activity|Actividad':'Deep cleaning|Limpieza profunda'}:{}}}))}</div>)}</div>;
+    return <div className="grid gap-4 sm:grid-cols-2">{[['box','Delivery inspections|Inspecciones de entrega','Supplier, product, condition and receiving temperature|Proveedor, producto, estado y temperatura','Record a check|Registrar control'],['snow','Storage controls|Controles de almacenamiento','Cold storage, dry goods, FIFO and expiry dates|Almacenamiento en frío, productos secos, PEPS y caducidad','Open related checklist|Abrir lista relacionada']].map(([icon,label,desc,action])=><div className={`${card} p-5`} key={label}><span className="mb-3 grid size-10 place-items-center rounded-lg bg-[#edf1f6] text-[#425774]"><Icon name={icon}/></span><h2 className="font-display text-lg font-extrabold">{t(label)}</h2><p className="mt-1 text-muted">{t(desc)}</p>{link(action,()=>show({kind:'edit',item:{id:null,mod:m.id,name:label,status:pending,values:{}}}))}</div>)}</div>;
   };
   const cameraPage=()=> <>
     {heading(title,'Cameras are set in the backend file kitchen_ppe/configs/.env. Restart the backend after changing it.|Las cámaras se definen en el archivo kitchen_ppe/configs/.env del servidor. Reinicie el servidor después de cambiarlo.')}
@@ -230,7 +225,7 @@ export default function App() {
     let label='', body:ReactNode=null;
     if(modal.kind==='quick'){
       label='New inspection|Nueva inspección';
-      body=<div className="grid gap-2 sm:grid-cols-2">{modules.map(m=><button className={`${softButton} justify-start text-left`} key={m.id} onClick={()=>create(m.id)}><Icon name={m.icon} size={17}/>{t(m.title)}</button>)}</div>;
+      body=<div className="grid gap-2 sm:grid-cols-2">{shown.map(m=><button className={`${softButton} justify-start text-left`} key={m.id} onClick={()=>create(m.id)}><Icon name={m.icon} size={17}/>{t(m.title)}</button>)}</div>;
     }
     if(modal.kind==='score'){
       label='Kitchen Health Score|Puntuación de higiene';
@@ -238,9 +233,9 @@ export default function App() {
         <dl className="mt-4 grid grid-cols-3 gap-3">{([['Passed|Conformes',passed],[attention,total('attention')],[pending,total('pending')]] as const).map(([k,v])=><div key={k} className="rounded-lg bg-paper p-3"><dt className="text-muted">{t(k)}</dt><dd className="text-xl font-bold">{v}</dd></div>)}</dl><p className="mt-3 text-muted">{t('AI violations are counted separately and are not part of this score.|Las infracciones de IA se cuentan aparte y no forman parte de esta puntuación.')}</p></>;
     }
     if(modal.kind==='edit'||modal.kind==='view'){
-      const item=modal.item,m=modules.find(x=>x.id===item.mod)!, docs=m.id==='docs';
+      const item=modal.item,m=moduleOf(item.mod), docs=m.id==='docs';
       const hygiene=m.id==='hygiene';
-      const fields=hygiene?[...hygieneFields,[inspector,'text']]:m.fields.split(';').map(f=>f.split('@'));
+      const fields=hygiene?[...hygieneFields,[inspector,'text']]:fieldsOf(m);
       const nameLabel=docs?'Document name|Nombre del documento':'Inspection name|Nombre de la inspección';
       label=modal.kind==='view'?item.name:item.id!==null?'Edit record|Editar registro':docs?'Upload document|Cargar documento':'New inspection|Nueva inspección';
       if(modal.kind==='view'&&hygiene){
@@ -256,7 +251,7 @@ export default function App() {
           const form=e.currentTarget, data=new FormData(form), name=String(data.get('name')).trim();
           if(!name){setError('Enter a record name before saving.|Introduzca un nombre antes de guardar.');return;}
           if(!form.checkValidity()){setError('Review the required fields and entered values.|Revise los campos obligatorios y los valores ingresados.');form.reportValidity();return;}
-          const values=Object.fromEntries([...fields.map(([f])=>f),notes].map(f=>[f,String(data.get(f)||'').trim()]));
+          const values:Record<string,string>={...item.values,...Object.fromEntries([...fields.map(([f])=>f),notes].map(f=>[f,String(data.get(`field:${f}`)||'').trim()]))};   // answers to items since removed are kept
           const failed=hygiene&&fields.some(([f,kind])=>kind==='check'&&values[f]===no);
           if(hygiene&&fields.some(([f])=>!values[f])){setError('Complete every observation and identify the staff member, shift and observer.|Complete las observaciones e identifique al empleado, el turno y el observador.');return;}
           if(failed&&!values[notes]){setError('Describe the noncompliant observation before saving.|Describa la observación no conforme antes de guardar.');return;}
@@ -264,7 +259,7 @@ export default function App() {
           const picked=data.get('file'), file=picked instanceof File&&picked.size?picked:null;
           if(docs&&!item.fileName&&!file){setError('Choose a document to upload.|Seleccione un documento para cargar.');return;}
           if(file&&file.size>20*1024*1024){setError('The file is over 20 MB.|El archivo supera los 20 MB.');return;}
-          const result=hygiene?(failed?attention:good):String(data.get('result')), found=result===good?problems(m.id,values):[];
+          const result=hygiene?(failed?attention:good):String(data.get('result')), found=result===good?problems(m,values):[];
           if(found.length){setError(blocked(found));return;}
           setBusy(true);setError('');
           let saved:Item;
@@ -275,14 +270,14 @@ export default function App() {
           setBusy(false);
           if(hygiene)show({kind:'view',item:saved});else {dismiss();note('Record saved.|Registro guardado.');}
         }}>
-          <p className="text-muted">{t(m.title)} · {t('Manual workflow|Flujo manual')}</p>{hygiene&&<p>{t('Record what you observed. Any “No” opens a finding and requires notes and follow-up. Use “Not applicable” only when a handwashing trigger did not occur.|Registre lo observado. Cualquier «No» abre un hallazgo que requiere notas y seguimiento. Use «No aplica» solo si no ocurrió esa situación de lavado de manos.')}</p>}
+          <p className="text-muted">{t(m.title)} · {t('Manual workflow|Flujo manual')}</p>{hygiene&&<p>{t('Record what you observed. Any “No” opens a finding and requires notes and follow-up.|Registre lo observado. Cualquier «No» abre un hallazgo que requiere notas y seguimiento.')}</p>}
           <label className="block font-bold">{t(nameLabel)}<input name="name" className={`${input} mt-1`} defaultValue={t(item.name)} required/></label>
           <div className="grid gap-3 sm:grid-cols-2">{fields.map(([f,kind])=>{
-            const pestObs=isSighting(m.id,f);
-            const options=kind==='check'?(pestObs?['Not observed|No observado','Observed|Observado']:hygiene&&!f.startsWith('Washed')?[yes,no]:[yes,no,na]):kind==='zone'?[...new Set([...(item.values[f]?[item.values[f]]:[]),...(system.data?.zones||[]).map(z=>z.name)])]:kind==='holding'?['Cooling|Enfriamiento','Hot holding|Conservación caliente','Cold holding|Conservación fría']:kind==='category'?docCategories:null;
-            return <label key={f} className="block min-w-0 font-semibold">{t(f)}{options?<select required={hygiene} name={f} className={`${input} mt-1 font-normal`} defaultValue={item.values[f]||(kind==='category'?docCategories[0]:'')}><option value="">{t('Select…|Seleccione…')}</option>{options.map(o=><option key={o} value={o}>{t(o)}</option>)}</select>:<input required={hygiene} type={kind||'text'} step={kind==='number'?'any':undefined} name={f} className={`${input} mt-1 font-normal`} defaultValue={item.values[f]||''}/>}</label>;
+            const pestObs=isSighting(m.id,f), limit=m.menu?.items.find(i=>i.label===f);
+            const options=kind==='check'?(pestObs?['Not observed|No observado','Observed|Observado']:hygiene?[yes,no]:[yes,no,na]):kind==='zone'?[...new Set([...(item.values[f]?[item.values[f]]:[]),...(system.data?.zones||[]).map(z=>z.name)])]:kind==='holding'?['Cooling|Enfriamiento','Hot holding|Conservación caliente','Cold holding|Conservación fría']:kind==='category'?docCategories:null;
+            return <label key={f} className="block min-w-0 break-words font-semibold">{t(f)}{limit&&limits(limit)&&<span className="font-normal text-muted"> ({limits(limit)})</span>}{options?<select required={hygiene} name={`field:${f}`} className={`${input} mt-1 font-normal`} defaultValue={item.values[f]||(kind==='category'?docCategories[0]:'')}><option value="">{t('Select…|Seleccione…')}</option>{options.map(o=><option key={o} value={o}>{t(o)}</option>)}</select>:<input required={hygiene} type={kind||'text'} step={kind==='number'?'any':undefined} name={`field:${f}`} className={`${input} mt-1 font-normal`} defaultValue={item.values[f]||''}/>}</label>;
           })}</div>
-          <label className="block font-semibold">{t(notes)}<textarea className={`${input} mt-1`} name={notes} rows={2} defaultValue={item.values[notes]||''}/></label>
+          <label className="block font-semibold">{t(notes)}<textarea className={`${input} mt-1`} name={`field:${notes}`} rows={2} defaultValue={item.values[notes]||''}/></label>
           <label className="block font-semibold">{t(docs?'File attachment|Archivo adjunto':'Attach evidence|Adjuntar evidencia')}<input type="file" name="file" accept={docs?undefined:'image/*,application/pdf'} className={`${input} mt-1 file:mr-3 file:rounded file:bg-paper file:px-2 file:py-1`}/></label>{item.fileName&&<p className="break-all text-muted">{item.fileName}</p>}
           {!hygiene&&<label className="block font-semibold">{t('Status|Estado')}<select name="result" className={`${input} mt-1`} defaultValue={item.status}>{(docs?[pending,verified,attention]:[pending,good,attention]).map(s=><option key={s} value={s}>{t(s)}</option>)}</select></label>}
           {error&&<p role="alert" className="text-[#873c3c]">{t(error)}</p>}
@@ -303,17 +298,18 @@ export default function App() {
   else if(page==='system')content=<>{heading(title,'Camera connections, stream diagnostics and AI monitoring health.|Conexiones, diagnósticos de transmisión y estado de IA.',<CameraSelect ctx={ctx}/>)}<SystemPage ctx={ctx}/></>;
   else if(page==='cameras')content=cameraPage();
   else if(page==='settings')content=settingsPage();
-  else if(current)content=<>{heading(current.title,current.desc,<button className={primary} onClick={()=>create(current.id)}><Icon name="plus"/>{t(current.id==='docs'?'Upload document|Cargar documento':'Add inspection|Añadir inspección')}</button>)}<div className="space-y-4">{moduleVisual(current)}{records(items.filter(i=>i.mod===current.id&&matches(i)&&!(current.id==='docs'&&tab&&i.values['Category|Categoría']!==tab)),current.id==='cleaning'?'Cleaning tasks & records|Tareas y registros de limpieza':current.id==='docs'?'Document library|Biblioteca de documentos':'Inspection records|Registros de inspección',current.id==='docs',current.id==='cleaning')}</div></>;
+  else if(page==='menus')content=<>{heading(title,'Choose which checks appear in the sidebar and what each checklist asks.|Elija qué controles aparecen en la barra lateral y qué pregunta cada lista.')}<MenusPage t={t} menus={health.data?.menus} reload={health.reload} note={note} open={navigate}/></>;
+  else if(current)content=<>{heading(current.title,current.desc,<button className={primary} onClick={()=>create(current.id)}><Icon name="plus"/>{t(current.id==='docs'?'Upload document|Cargar documento':'Add inspection|Añadir inspección')}</button>)}<div className="space-y-4">{moduleVisual(current)}{records(items.filter(i=>i.mod===current.id&&matches(i)&&!(current.id==='docs'&&tab&&i.values['Category|Categoría']!==tab)),current.id==='docs'?'Document library|Biblioteca de documentos':'Inspection records|Registros de inspección',current.id==='docs')}</div></>;
   else if(allChecks)content=<>{heading(page==='checksDone'?'Completed Health Checks|Controles completados':'Pending & priority checks|Controles pendientes y prioritarios','Review manual kitchen health checks across all categories.|Revise los controles manuales de todas las categorías.',newCheck)}{records(items.filter(i=>matches(i)&&(page==='checksDone'?i.status!==pending:[pending,attention].includes(i.status))),'Health-check records|Registros de controles')}</>;
   const pageLabel=page==='checksDone'?'Completed checks|Controles completados':page==='checksPending'?'Pending & priority checks|Controles pendientes y prioritarios':title;
   return <div className="min-h-dvh lg:flex">
     {mobile&&<button className="fixed inset-0 z-30 bg-ink/40 lg:hidden" onClick={()=>setMobile(false)} aria-label={t('Close navigation|Cerrar navegación')}/>}
     <aside id="main-nav" className={`fixed inset-y-0 left-0 z-40 flex max-w-[calc(100%-48px)] flex-col border-r border-[#d4d3d8] bg-soft lg:sticky lg:top-0 lg:h-dvh lg:shrink-0 ${collapsed?'lg:w-[76px]':'lg:w-[250px]'} ${mobile?'flex w-[250px]':'hidden lg:flex'}`}>
       <button onClick={()=>navigate('dashboard')} className="flex min-h-[73px] w-full items-center gap-3 border-b border-[#d4d3d8] px-4 text-left hover:bg-lavender" aria-label="Kitchen Intelligence"><span className="grid size-10 shrink-0 place-items-center rounded-[11px] bg-slateblue text-white"><Icon name="layers" size={24}/></span><span className={collapsed?'lg:hidden':''}><span className="block font-display text-[15px] leading-tight font-extrabold tracking-[.07em]">KITCHEN</span><span className="block font-display text-[12px] font-extrabold tracking-[.13em]">INTELLIGENCE</span></span></button>
-      <nav aria-label={t('Main navigation|Navegación principal')} className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2">{groups.map(([g,entries])=>{
+      <nav aria-label={t('Main navigation|Navegación principal')} className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2">{nav.map(([g,entries])=>{
         const expanded=group[g]!==false;
         return <div key={g} className="mt-1.5"><button className={`flex min-h-11 w-full items-center justify-between gap-1 rounded-lg px-2 text-left font-extrabold tracking-[.05em] text-[#444858] hover:bg-lavender ${collapsed?'lg:hidden':''}`} aria-expanded={expanded} onClick={()=>setGroup(a=>({...a,[g]:!expanded}))}>{t(g)}<Icon name={expanded?'down':'chevron'} size={13}/></button>
-          <div className={`${expanded?'':'hidden'} ${collapsed?'lg:block lg:border-t lg:border-[#d4d3d8] lg:pt-1':''}`}>{entries.map(([id,icon,label])=><button key={id} title={t(label)} aria-current={page===id?'page':undefined} aria-label={t(label)} onClick={()=>navigate(id)} className={`relative flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 py-1 text-left font-semibold leading-tight hover:bg-lavender ${collapsed?'lg:justify-center':''} ${page===id?'bg-lavender font-extrabold before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-full before:bg-slateblue':'text-[#444858]'}`}><Icon name={icon} size={17}/><span className={collapsed?'lg:hidden':''}>{t(label)}</span></button>)}</div>
+          <div className={`${expanded?'':'hidden'} ${collapsed?'lg:block lg:border-t lg:border-[#d4d3d8] lg:pt-1':''}`}>{entries.map(([id,icon,label])=><button key={id} title={t(label)} aria-current={page===id?'page':undefined} aria-label={t(label)} onClick={()=>navigate(id)} className={`relative flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 py-1 text-left font-semibold leading-tight hover:bg-lavender ${collapsed?'lg:justify-center':''} ${page===id?'bg-lavender font-extrabold before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-full before:bg-slateblue':'text-[#444858]'}`}><Icon name={icon} size={17}/><span className={`min-w-0 break-words ${collapsed?'lg:hidden':''}`}>{t(label)}</span></button>)}{g===yours&&<button title={t('Add menu|Añadir menú')} aria-label={t('Add menu|Añadir menú')} onClick={()=>navigate('menus')} className={`mt-1 flex min-h-11 w-full items-center gap-2.5 rounded-lg border border-dashed border-[#b4b3bd] px-2.5 py-1 text-left font-semibold text-[#444858] hover:bg-lavender ${collapsed?'lg:justify-center':''}`}><Icon name="plus" size={17}/><span className={collapsed?'lg:hidden':''}>{t('Add menu|Añadir menú')}</span></button>}</div>
         </div>;
       })}</nav>
       <div className="border-t border-[#d4d3d8] p-2.5"><button className="hidden min-h-11 w-full items-center justify-center gap-2 rounded-lg font-bold hover:bg-lavender lg:flex" onClick={()=>setCollapsed(!collapsed)} aria-label={t(collapsed?'Expand sidebar|Expandir barra lateral':'Collapse sidebar|Contraer barra lateral')} aria-expanded={!collapsed}><Icon name="panel" size={18}/>{!collapsed&&t('Collapse sidebar|Contraer barra lateral')}</button><button className={`${softButton} w-full lg:hidden`} onClick={()=>setMobile(false)}>{t('Close menu|Cerrar menú')}</button></div>
@@ -333,7 +329,7 @@ export default function App() {
         </div>:<p className="mt-2 text-muted">{t('No new notifications.|No hay notificaciones nuevas.')}</p>}</div>}
       </header>
       <main className="mx-auto max-w-[1640px] px-4 py-6 sm:px-6 lg:px-7 lg:py-7">
-        {page!=='dashboard'&&<div className="mb-4 flex flex-wrap items-center gap-2 text-muted"><Tag tone="blue">{t(current||allChecks?'Client health checks|Controles del cliente':'Existing Kitchen PPE workflow|Flujo existente de Kitchen PPE')}</Tag><span>{t(aiPage?'Live data|Datos en vivo':page==='settings'?'Applies to the running checks|Se aplica a los controles en marcha':'Saved in the kitchen database|Guardado en la base de datos de la cocina')}</span></div>}
+        {page!=='dashboard'&&<div className="mb-4 flex flex-wrap items-center gap-2 text-muted"><Tag tone="blue">{t(current||allChecks||page==='menus'?'Client health checks|Controles del cliente':'Existing Kitchen PPE workflow|Flujo existente de Kitchen PPE')}</Tag><span>{t(aiPage?'Live data|Datos en vivo':page==='settings'?'Applies to the running checks|Se aplica a los controles en marcha':'Saved in the kitchen database|Guardado en la base de datos de la cocina')}</span></div>}
         {(system.error||health.error)&&<div role="alert" className="mb-4 rounded-lg bg-[#f5dede] px-4 py-3 text-[#873c3c]"><strong>{t(system.error?'Cannot reach the Kitchen PPE backend.|No se puede conectar con el servidor de Kitchen PPE.':'The health-check records cannot be loaded.|No se pueden cargar los registros de controles.')}</strong> {system.error?t('Start it with: python -m kitchen_ppe. This page reconnects by itself.|Inícielo con: python -m kitchen_ppe. Esta página se reconecta sola.'):health.error}</div>}
         {content}
         <footer className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-soft py-4 text-muted"><span>KITCHEN INTELLIGENCE <span aria-hidden="true">·</span> {t('Kitchen PPE extension|Extensión de Kitchen PPE')}</span><span>{t(online?'Kitchen PPE backend connected|Servidor de Kitchen PPE conectado':'Kitchen PPE backend offline|Servidor de Kitchen PPE sin conexión')}</span></footer>

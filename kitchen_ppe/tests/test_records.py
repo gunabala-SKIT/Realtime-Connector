@@ -97,6 +97,37 @@ class Records(unittest.TestCase):
                 mock.patch("kitchen_ppe.backend.api.records.MAX_FILE_BYTES", 10):
             self.assertEqual(self.c.put(f"/api/records/{r['id']}/file", params={"name": "a"}, content=b"x" * 11).status_code, 413)
 
+    def menu(self, **over):
+        return self.c.post("/api/menus", json={"name": "Fryer", "icon": "flame", "items": [
+            {"label": "Oil clean"}, {"label": "Oil °C", "kind": "number", "min": 160, "max": 190}], **over})
+
+    def test_own_menu_takes_records_until_removed(self):
+        m = self.menu().json()
+        self.assertEqual((m["items"][0]["kind"], m["items"][1]["max"], m["archived"]), ("check", 190.0, False))
+        r = self.add(module=m["module"], status="compliant")
+        self.assertEqual(self.c.get("/api/records/summary").json()[m["module"]]["compliant"], 1)
+        gone = self.c.patch(f"/api/menus/{m['id']}", json={**m, "archived": True})
+        self.assertEqual(gone.status_code, 200, gone.text)
+        self.assertEqual(self.c.post("/api/records", json={**BODY, "module": m["module"]}).status_code, 400)
+        self.assertEqual(self.c.get("/api/records").json()[0]["id"], r["id"])                    # history stays
+        self.assertEqual(self.patch(r, name="Corrected").status_code, 200)
+        self.assertEqual(self.c.patch(f"/api/menus/{m['id']}", json={**m, "name": "x"}).status_code, 409)   # stale copy
+        self.assertEqual(self.menu().status_code, 200)                                           # the name is free again
+        back = self.c.patch(f"/api/menus/{m['id']}", json={**gone.json(), "archived": False})
+        self.assertEqual(back.status_code, 400)                                                  # ... and now taken
+
+    def test_bad_menus(self):
+        one = {"label": "A"}
+        for over in ({"name": " "}, {"name": "x" * 61}, {"items": []}, {"items": [one] * 2}, {"items": [one, {"label": "a "}]},
+                     {"items": [{"label": ""}]}, {"items": [{"label": "A", "kind": "x"}]},
+                     {"items": [{"label": f"i{n}"} for n in range(41)]},
+                     {"items": [{"label": "A", "kind": "number", "min": 5, "max": 1}]}):
+            self.assertEqual(self.menu(**over).status_code, 400, str(over)[:60])
+        self.assertEqual(self.menu(name="A|B").json()["name"], "A/B")
+        self.assertEqual(self.menu(name="a/b").status_code, 400)
+        self.assertEqual(len(self.c.get("/api/menus").json()), 1)
+        self.assertEqual(self.c.patch("/api/menus/99", json={"name": "Z", "items": [one], "updated_at": 1}).status_code, 404)
+
     def test_settings_apply_now_and_after_restart(self):
         new = {"wash_min_s": 20, "wash_valid_s": 1800, "confirm_checks": 5, "hairnet_absence_counts": True}
         self.assertEqual(self.c.patch("/api/settings", json=new).json(), new)
